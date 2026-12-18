@@ -40,7 +40,7 @@ import {
   type UserProfile,
   type UserRole,
 } from '../types';
-import { fmtDT, fmtIDR, waLink } from '../lib/format';
+import { buildLoginInviteMessage, fmtDT, fmtIDR, fmtSAR, supportWaLink, waLink } from '../lib/format';
 import {
   addOrInviteStaffMember,
   assignOrderSender,
@@ -54,6 +54,7 @@ import {
   seedInitialConfig,
   submitBalanceAdjustment,
   transitionOrderStatus,
+  updateCashSarAndRate,
   updateUserRoleAndProfile,
 } from '../lib/services';
 import { extractFriendlyError } from '../firebase';
@@ -64,6 +65,7 @@ import { OrderCard } from './OrderCard';
 import { TxTable } from './TxTable';
 import { Modal, ProofViewerModal } from './Modal';
 import { OrderStatusBadge } from './StatusBadge';
+import { CashSarBanner } from './CashSarBanner';
 import {
   exportAuditLogsReportPdf,
   exportCustomersReportPdf,
@@ -143,6 +145,7 @@ export function AdminDashboard({
   const [showAddCustomer, setShowAddCustomer] = useState(false);
   const [custName, setCustName] = useState('');
   const [custPhone, setCustPhone] = useState('');
+  const [custEmail, setCustEmail] = useState('');
   const [custNotes, setCustNotes] = useState('');
   const [custSalesId, setCustSalesId] = useState('');
   const [savingCust, setSavingCust] = useState(false);
@@ -169,9 +172,9 @@ export function AdminDashboard({
   } | null>(null);
   const [savingBank, setSavingBank] = useState(false);
 
-  // Add / Invite Sales or Sender modal
+  // Add / Invite PIC/Agen, Sender, or Buyer modal
   const [showAddStaff, setShowAddStaff] = useState(false);
-  const [staffRoleInput, setStaffRoleInput] = useState<'sales' | 'pengirim'>('sales');
+  const [staffRoleInput, setStaffRoleInput] = useState<'sales' | 'pengirim' | 'pembeli'>('sales');
   const [staffNameInput, setStaffNameInput] = useState('');
   const [staffEmailInput, setStaffEmailInput] = useState('');
   const [staffPhoneInput, setStaffPhoneInput] = useState('');
@@ -180,27 +183,39 @@ export function AdminDashboard({
   // Global settings form
   const [bizName, setBizName] = useState(settings?.businessName || 'Hamra Exchange');
   const [defaultKurs, setDefaultKurs] = useState(String(settings?.defaultKurs ?? 4865));
+  const [commEnabled, setCommEnabled] = useState(Boolean(settings?.commissionEnabled));
   const [commRate, setCommRate] = useState(String(settings?.commissionRate ?? 1));
+  const [supportPhoneInput, setSupportPhoneInput] = useState(settings?.supportPhone || '');
   const [savingSettings, setSavingSettings] = useState(false);
   const [seeding, setSeeding] = useState(false);
+
+  // Cash SAR stock & rate modal
+  const [showCashSarModal, setShowCashSarModal] = useState(false);
+  const [sarMode, setSarMode] = useState<'add' | 'subtract' | 'set'>('add');
+  const [sarAmount, setSarAmount] = useState('');
+  const [sarNextKurs, setSarNextKurs] = useState(String(settings?.defaultKurs ?? 4865));
+  const [sarNote, setSarNote] = useState('');
+  const [savingCashSar, setSavingCashSar] = useState(false);
 
   useEffect(() => {
     if (!settings) return;
     setBizName(settings.businessName);
     setDefaultKurs(String(settings.defaultKurs));
+    setCommEnabled(Boolean(settings.commissionEnabled));
     setCommRate(String(settings.commissionRate));
+    setSupportPhoneInput(settings.supportPhone || '');
   }, [settings]);
 
   const pendingOrdersCount = orders.filter((o) => o.status === 'pending').length;
   const pendingDeposits = transactions.filter((t) => t.type === 'deposit' && t.status === 'pending');
 
   const pendingStaffInvites = useMemo(() => {
-    const activeStaffEmails = new Set(
+    const activeEmails = new Set(
       usersList
-        .filter((u) => u.active && (u.role === 'sales' || u.role === 'pengirim'))
+        .filter((u) => u.active)
         .map((u) => u.email.trim().toLowerCase())
     );
-    return staffInvites.filter((inv) => inv.active && !activeStaffEmails.has(inv.email.toLowerCase()));
+    return staffInvites.filter((inv) => inv.active && !activeEmails.has(inv.email.toLowerCase()));
   }, [staffInvites, usersList]);
 
   const teamMembers = useMemo(() => {
@@ -296,6 +311,8 @@ export function AdminDashboard({
   }, [staffList, orders, settings?.commissionRate]);
 
   const businessLabel = settings?.businessName || 'Hamra Exchange';
+  const isCommissionEnabled = Boolean(settings?.commissionEnabled);
+  const appUrl = typeof window !== 'undefined' ? window.location.origin : '';
 
   const runPdf = async (action: () => Promise<void>, successMessage: string) => {
     try {
@@ -377,11 +394,27 @@ export function AdminDashboard({
     e.preventDefault();
     setSavingCust(true);
     try {
-      await createManualCustomer(user, { name: custName, phone: custPhone, notes: custNotes, assignedSalesId: custSalesId }, staffList);
-      notify(`Pembeli ${custName} berhasil ditambahkan.`, 'success');
+      const res = await createManualCustomer(
+        user,
+        {
+          name: custName,
+          phone: custPhone,
+          email: custEmail.trim() || undefined,
+          notes: custNotes,
+          assignedSalesId: custSalesId,
+        },
+        staffList
+      );
+      notify(
+        res.inviteCreated
+          ? `Pembeli ${custName} ditambahkan & email login diaktifkan.`
+          : `Pembeli ${custName} berhasil ditambahkan.`,
+        'success'
+      );
       setShowAddCustomer(false);
       setCustName('');
       setCustPhone('');
+      setCustEmail('');
       setCustNotes('');
       setCustSalesId('');
     } catch (err) {
@@ -419,7 +452,7 @@ export function AdminDashboard({
     }
   };
 
-  const openAddStaffModal = (defaultRole: 'sales' | 'pengirim' = 'sales') => {
+  const openAddStaffModal = (defaultRole: 'sales' | 'pengirim' | 'pembeli' = 'sales') => {
     setStaffRoleInput(defaultRole);
     setStaffNameInput('');
     setStaffEmailInput('');
@@ -446,7 +479,7 @@ export function AdminDashboard({
         notify(`${staffNameInput.trim()} langsung diaktifkan sebagai ${ROLE_LABEL[staffRoleInput]}.`, 'success');
       } else {
         notify(
-          `${staffNameInput.trim()} didaftarkan. Peran ${ROLE_LABEL[staffRoleInput]} otomatis aktif saat ia masuk dengan Google (${staffEmailInput.trim().toLowerCase()}).`,
+          `${staffNameInput.trim()} didaftarkan. Peran ${ROLE_LABEL[staffRoleInput]} otomatis aktif saat masuk dengan Google (${staffEmailInput.trim().toLowerCase()}).`,
           'success'
         );
       }
@@ -465,7 +498,7 @@ export function AdminDashboard({
     if (!window.confirm(`Hapus pendaftaran ${invite.name} (${invite.email})?`)) return;
     try {
       await deleteStaffInvite(user, invite);
-      notify('Pendaftaran staf dihapus.', 'info');
+      notify('Pendaftaran email dihapus.', 'info');
     } catch (err) {
       notify(extractFriendlyError(err), 'error');
     }
@@ -523,7 +556,9 @@ export function AdminDashboard({
       await saveGlobalSettings(user, {
         businessName: bizName,
         defaultKurs: Number(defaultKurs),
+        commissionEnabled: commEnabled,
         commissionRate: Number(commRate),
+        supportPhone: supportPhoneInput,
       });
       notify('Pengaturan global berhasil disimpan.', 'success');
     } catch (err) {
@@ -545,12 +580,55 @@ export function AdminDashboard({
     }
   };
 
+  const openCashSarModal = () => {
+    setSarMode('add');
+    setSarAmount('');
+    setSarNextKurs(String(settings?.defaultKurs ?? 4865));
+    setSarNote('');
+    setShowCashSarModal(true);
+  };
+
+  const currentCashSar = Math.max(0, Number(settings?.cashSarBalance ?? 0));
+  const parsedSarAmount = Number(sarAmount) || 0;
+  const previewNextSar =
+    sarMode === 'add'
+      ? currentCashSar + Math.max(0, parsedSarAmount)
+      : sarMode === 'subtract'
+        ? currentCashSar - Math.max(0, parsedSarAmount)
+        : Math.max(0, parsedSarAmount);
+  const previewKurs = Number(sarNextKurs) || Number(settings?.defaultKurs ?? 4865);
+
+  const handleSaveCashSar = async (e: FormEvent) => {
+    e.preventDefault();
+    if (savingCashSar) return;
+    setSavingCashSar(true);
+    try {
+      const amountVal = sarAmount.trim() === '' ? 0 : Number(sarAmount);
+      const kursVal = sarNextKurs.trim() === '' ? undefined : Number(sarNextKurs);
+      const res = await updateCashSarAndRate(user, {
+        mode: sarMode,
+        amountSar: amountVal,
+        nextKurs: kursVal,
+        note: sarNote.trim() || undefined,
+      });
+      notify(
+        `Saldo Cash SAR diperbarui menjadi ${fmtSAR(res.nextSar)} · Rate aktif ${fmtIDR(res.kurs)}/SAR.`,
+        'success'
+      );
+      setShowCashSarModal(false);
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setSavingCashSar(false);
+    }
+  };
+
   const navItems: { id: AdminTab; label: string; icon: typeof BarChart3; badge?: number }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: BarChart3 },
     { id: 'orders', label: 'Pesanan', icon: Package, badge: pendingOrdersCount },
     { id: 'customers', label: 'Pembeli', icon: UserPlus },
     { id: 'transactions', label: 'Transaksi', icon: Wallet, badge: pendingDeposits.length },
-    { id: 'sales', label: 'Sales & Pengirim', icon: TrendingUp },
+    { id: 'sales', label: 'PIC / Agen & Pengirim', icon: TrendingUp },
     { id: 'users', label: 'Pengguna', icon: Users },
     { id: 'audit', label: 'Log Audit', icon: ShieldCheck },
     { id: 'settings', label: 'Pengaturan', icon: Settings },
@@ -562,7 +640,9 @@ export function AdminDashboard({
     if (id === 'settings' && settings) {
       setBizName(settings.businessName);
       setDefaultKurs(String(settings.defaultKurs));
+      setCommEnabled(Boolean(settings.commissionEnabled));
       setCommRate(String(settings.commissionRate));
+      setSupportPhoneInput(settings.supportPhone || '');
     }
   };
 
@@ -695,6 +775,7 @@ export function AdminDashboard({
           {/* TAB: DASHBOARD */}
           {tab === 'dashboard' && (
             <div className="space-y-6">
+              <CashSarBanner settings={settings} role="admin" onManage={openCashSarModal} />
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                 <div className="lg:col-span-3 bg-slate-900 text-white rounded-2xl p-5 flex flex-col justify-between">
                   <div>
@@ -710,7 +791,7 @@ export function AdminDashboard({
                     <RowKV label="Order Diproses" value={String(kpis.processing)} />
                     <RowKV label="Order Menunggu" value={String(kpis.pending)} />
                     <RowKV label="Dibatalkan" value={String(kpis.cancelled)} />
-                    <RowKV label="Sales Aktif" value={String(kpis.salesCount)} />
+                    <RowKV label="PIC / Agen Aktif" value={String(kpis.salesCount)} />
                     <RowKV label="Pengirim Aktif" value={String(kpis.senderCount)} />
                   </div>
                 </div>
@@ -810,6 +891,7 @@ export function AdminDashboard({
           {/* TAB: ORDERS */}
           {tab === 'orders' && (
             <div className="space-y-6">
+              <CashSarBanner settings={settings} role="admin" onManage={openCashSarModal} compact />
               <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6">
                 <div className="mb-5">
                   <h2 className="text-base font-semibold text-slate-900">Buat Pesanan Baru</h2>
@@ -851,21 +933,21 @@ export function AdminDashboard({
                   <h2 className="text-base font-semibold text-slate-900">
                     Semua Pesanan ({filteredOrders.length})
                   </h2>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="relative">
+                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                    <div className="relative flex-1 min-w-[160px] sm:flex-initial">
                       <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                       <input
                         type="text"
                         value={orderSearch}
                         onChange={(e) => setOrderSearch(e.target.value)}
                         placeholder="Cari order / nama / WA..."
-                        className="h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs w-56 focus:outline-none focus:border-blue-600"
+                        className="h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs w-full sm:w-56 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
                       />
                     </div>
                     <select
                       value={orderStatusFilter}
                       onChange={(e) => setOrderStatusFilter(e.target.value as 'all' | OrderStatus)}
-                      className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs font-medium focus:outline-none focus:border-blue-600"
+                      className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs font-medium focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
                     >
                       <option value="all">Semua Status</option>
                       <option value="pending">Menunggu</option>
@@ -907,6 +989,7 @@ export function AdminDashboard({
                         role="admin"
                         staffList={staffList}
                         businessName={businessLabel}
+                        supportPhone={settings?.supportPhone}
                         onChangeStatus={handleStatusChange}
                         onAssignSender={handleAssignSender}
                         onViewProof={(ord) => setViewProofOrder(ord)}
@@ -923,14 +1006,14 @@ export function AdminDashboard({
           {tab === 'customers' && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="relative">
+                <div className="relative flex-1 min-w-[180px] sm:flex-initial">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={customerSearch}
                     onChange={(e) => setCustomerSearch(e.target.value)}
                     placeholder="Cari nama atau nomor WhatsApp..."
-                    className="h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs w-64 focus:outline-none focus:border-blue-600"
+                    className="h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs w-full sm:w-64 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -959,28 +1042,30 @@ export function AdminDashboard({
               </div>
 
               <div className="overflow-x-auto bg-white border border-slate-200 rounded-2xl">
-                <table className="w-full text-left border-collapse text-xs min-w-[760px]">
+                <table className="w-full text-left border-collapse text-xs min-w-[860px]">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
                       <th className="py-3 px-4">Pembeli</th>
                       <th className="py-3 px-4">WhatsApp (ID)</th>
                       <th className="py-3 px-4">Registrasi</th>
-                      <th className="py-3 px-4">Sales</th>
+                      <th className="py-3 px-4">PIC / Agen</th>
                       <th className="py-3 px-4 text-right">Total Order</th>
                       <th className="py-3 px-4 text-right">Total Volume</th>
                       <th className="py-3 px-4 text-right">Saldo (IDR)</th>
-                      <th className="py-3 px-4">Akun Google</th>
+                      <th className="py-3 px-4">Email / Akun Google</th>
+                      <th className="py-3 px-4 text-right">WA</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {filteredCustomers.map((c) => {
                       const linkedUser = c.linkedUid ? usersList.find((u) => u.uid === c.linkedUid) : null;
+                      const chatHref = waLink(c.phone, `Halo ${c.name}, kami dari Hamra Exchange.`);
                       return (
                         <tr key={c.id} className="hover:bg-slate-50">
                           <td className="py-3 px-4 font-semibold text-slate-900">{c.name}</td>
                           <td className="py-3 px-4 font-mono tabular-nums text-slate-600">{c.phone}</td>
                           <td className="py-3 px-4 text-slate-600">
-                            {c.autoRegistered ? 'Otomatis Order 1' : 'Manual Admin'}
+                            {c.autoRegistered ? 'Otomatis Order 1' : 'Input Manual'}
                           </td>
                           <td className="py-3 px-4 text-slate-600">{c.assignedSalesName || '—'}</td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums">{c.totalOrders}</td>
@@ -989,14 +1074,29 @@ export function AdminDashboard({
                             {fmtIDR(c.balanceIdr)}
                           </td>
                           <td className="py-3 px-4 text-slate-600">
-                            {linkedUser ? linkedUser.email : c.linkedUid ? 'Tertaut' : 'Belum tertaut'}
+                            {linkedUser ? linkedUser.email : c.email || (c.linkedUid ? 'Tertaut' : 'Belum terdaftar')}
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            {chatHref ? (
+                              <a
+                                href={chatHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                WA
+                              </a>
+                            ) : (
+                              '—'
+                            )}
                           </td>
                         </tr>
                       );
                     })}
                     {filteredCustomers.length === 0 && (
                       <tr>
-                        <td colSpan={8} className="py-10 text-center text-slate-500">
+                        <td colSpan={9} className="py-10 text-center text-slate-500">
                           Belum ada data pembeli. Pembeli akan terdaftar otomatis saat pesanan pertama dibuat.
                         </td>
                       </tr>
@@ -1043,49 +1143,66 @@ export function AdminDashboard({
                 </div>
 
                 {showAdj && (
-                  <form onSubmit={handleAdjustSubmit} className="p-4 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                    <select
-                      value={adjCustId}
-                      onChange={(e) => setAdjCustId(e.target.value)}
-                      required
-                      className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs"
-                    >
-                      <option value="">Pilih pembeli...</option>
-                      {customers.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name} ({fmtIDR(c.balanceIdr)})
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={adjDir}
-                      onChange={(e) => setAdjDir(e.target.value as TxDirection)}
-                      className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs"
-                    >
-                      <option value="credit">+ Tambah Saldo</option>
-                      <option value="debit">− Kurangi Saldo</option>
-                    </select>
-                    <input
-                      type="number"
-                      min="1"
-                      value={adjAmount}
-                      onChange={(e) => setAdjAmount(e.target.value)}
-                      placeholder="Nominal IDR"
-                      required
-                      className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs font-mono tabular-nums"
-                    />
-                    <input
-                      type="text"
-                      value={adjNote}
-                      onChange={(e) => setAdjNote(e.target.value)}
-                      placeholder="Alasan penyesuaian"
-                      maxLength={LIMITS.NOTE_MAX}
-                      className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs"
-                    />
+                  <form
+                    onSubmit={handleAdjustSubmit}
+                    className="p-4 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
+                  >
+                    <label className="block space-y-1 min-w-0">
+                      <span className="block text-[11px] font-medium text-slate-600">Pembeli *</span>
+                      <select
+                        value={adjCustId}
+                        onChange={(e) => setAdjCustId(e.target.value)}
+                        required
+                        className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-base sm:text-xs focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                      >
+                        <option value="">Pilih pembeli...</option>
+                        {customers.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name} ({fmtIDR(c.balanceIdr)})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block space-y-1 min-w-0">
+                      <span className="block text-[11px] font-medium text-slate-600">Arah *</span>
+                      <select
+                        value={adjDir}
+                        onChange={(e) => setAdjDir(e.target.value as TxDirection)}
+                        className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-base sm:text-xs focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                      >
+                        <option value="credit">+ Tambah Saldo</option>
+                        <option value="debit">− Kurangi Saldo</option>
+                      </select>
+                    </label>
+                    <label className="block space-y-1 min-w-0">
+                      <span className="block text-[11px] font-medium text-slate-600">Nominal (IDR) *</span>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min="1"
+                        step="1"
+                        value={adjAmount}
+                        onChange={(e) => setAdjAmount(e.target.value)}
+                        placeholder="Contoh: 100000"
+                        required
+                        className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-base sm:text-xs font-mono tabular-nums focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                      />
+                    </label>
+                    <label className="block space-y-1 min-w-0">
+                      <span className="block text-[11px] font-medium text-slate-600">Alasan</span>
+                      <input
+                        type="text"
+                        value={adjNote}
+                        onChange={(e) => setAdjNote(e.target.value)}
+                        placeholder="Keterangan penyesuaian"
+                        maxLength={LIMITS.NOTE_MAX}
+                        className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-base sm:text-xs focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                      />
+                    </label>
                     <button
                       type="submit"
                       disabled={savingAdj}
-                      className="h-9 px-4 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50"
+                      className="w-full h-10 px-4 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50"
                     >
                       {savingAdj ? 'Menyimpan...' : 'Simpan'}
                     </button>
@@ -1159,24 +1276,24 @@ export function AdminDashboard({
             </div>
           )}
 
-          {/* TAB: SALES & PENGIRIM */}
+          {/* TAB: PIC / AGEN & PENGIRIM */}
           {tab === 'sales' && (
             <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-base font-semibold text-slate-900">Tim Sales &amp; Pengirim</h2>
+                  <h2 className="text-base font-semibold text-slate-900">Tim PIC / Agen &amp; Pengirim</h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Tambahkan cukup dengan email Google mereka — peran aktif otomatis begitu mereka masuk.
+                    Daftarkan email Google anggota atau pembeli — hanya email terdaftar yang diizinkan masuk ke aplikasi.
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => openAddStaffModal('sales')}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 whitespace-nowrap"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    Tambah Sales
+                    Tambah PIC / Agen
                   </button>
                   <button
                     type="button"
@@ -1185,6 +1302,14 @@ export function AdminDashboard({
                   >
                     <Plus className="w-3.5 h-3.5" />
                     Tambah Pengirim
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openAddStaffModal('pembeli')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Undang Pembeli
                   </button>
                 </div>
               </div>
@@ -1196,7 +1321,7 @@ export function AdminDashboard({
                 </h3>
                 {teamMembers.length === 0 ? (
                   <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
-                    Belum ada Sales atau Pengirim aktif. Klik tombol Tambah Sales atau Tambah Pengirim di atas.
+                    Belum ada PIC / Agen atau Pengirim aktif. Klik tombol di atas untuk mendaftarkan.
                   </div>
                 ) : (
                   <div className="overflow-x-auto border border-slate-200 rounded-xl">
@@ -1280,40 +1405,61 @@ export function AdminDashboard({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {pendingStaffInvites.map((inv) => (
-                          <tr key={inv.email}>
-                            <td className="py-2.5 px-4">
-                              <div className="font-semibold text-slate-900">{inv.name}</div>
-                              <div className="text-[11px] text-slate-500">{inv.email}</div>
-                            </td>
-                            <td className="py-2.5 px-4 font-medium text-slate-800">{ROLE_LABEL[inv.role]}</td>
-                            <td className="py-2.5 px-4 font-mono tabular-nums text-slate-600">{inv.phone || '—'}</td>
-                            <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteInvite(inv)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-md hover:bg-rose-100"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                                Hapus
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
+                        {pendingStaffInvites.map((inv) => {
+                          const sendWa = supportWaLink(
+                            inv.phone,
+                            buildLoginInviteMessage(inv.name, inv.email, ROLE_LABEL[inv.role], appUrl)
+                          );
+                          return (
+                            <tr key={inv.email}>
+                              <td className="py-2.5 px-4">
+                                <div className="font-semibold text-slate-900">{inv.name}</div>
+                                <div className="text-[11px] text-slate-500">{inv.email}</div>
+                              </td>
+                              <td className="py-2.5 px-4 font-medium text-slate-800">{ROLE_LABEL[inv.role]}</td>
+                              <td className="py-2.5 px-4 font-mono tabular-nums text-slate-600">{inv.phone || '—'}</td>
+                              <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <a
+                                    href={sendWa}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100"
+                                  >
+                                    <MessageCircle className="w-3.5 h-3.5" />
+                                    WA
+                                  </a>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteInvite(inv)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-md hover:bg-rose-100"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    Hapus
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
                 </section>
               )}
 
-              {/* Sales Commission Table */}
+              {/* PIC / Agen Performance (& optional Commission) Table */}
               <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h3 className="text-sm font-semibold text-slate-900">Performa &amp; Komisi Sales</h3>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    {isCommissionEnabled ? 'Performa & Komisi PIC / Agen' : 'Performa PIC / Agen'}
+                  </h3>
                   <div className="flex items-center gap-3">
-                    <span className="text-xs text-slate-500 font-mono">
-                      Tarif aktif: <strong>{settings?.commissionRate ?? 1}%</strong>
-                    </span>
+                    {isCommissionEnabled && (
+                      <span className="text-xs text-slate-500 font-mono">
+                        Tarif aktif: <strong>{settings?.commissionRate ?? 1}%</strong>
+                      </span>
+                    )}
                     <button
                       type="button"
                       onClick={() =>
@@ -1322,9 +1468,12 @@ export function AdminDashboard({
                             exportSalesCommissionReportPdf(
                               salesSummaryRows,
                               settings?.commissionRate ?? 1,
-                              businessLabel
+                              businessLabel,
+                              isCommissionEnabled
                             ),
-                          'Laporan komisi sales PDF berhasil diunduh.'
+                          isCommissionEnabled
+                            ? 'Laporan komisi PIC / Agen PDF berhasil diunduh.'
+                            : 'Laporan performa PIC / Agen PDF berhasil diunduh.'
                         )
                       }
                       className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
@@ -1338,14 +1487,14 @@ export function AdminDashboard({
                   <table className="w-full text-left border-collapse text-xs min-w-[700px]">
                     <thead>
                       <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
-                        <th className="py-3 px-4">Sales</th>
+                        <th className="py-3 px-4">PIC / Agen</th>
                         <th className="py-3 px-4 text-right">Total</th>
                         <th className="py-3 px-4 text-right">Pending</th>
                         <th className="py-3 px-4 text-right">Diproses</th>
                         <th className="py-3 px-4 text-right">Terkirim</th>
                         <th className="py-3 px-4 text-right">Selesai</th>
                         <th className="py-3 px-4 text-right">Volume Selesai</th>
-                        <th className="py-3 px-4 text-right">Komisi</th>
+                        {isCommissionEnabled && <th className="py-3 px-4 text-right">Komisi</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -1360,7 +1509,11 @@ export function AdminDashboard({
                           <td className="py-3 px-4 text-right font-mono tabular-nums">{row.sent}</td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-700">{row.completed}</td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums">{fmtIDR(row.volumeIdr)}</td>
-                          <td className="py-3 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums">{fmtIDR(row.commissionIdr)}</td>
+                          {isCommissionEnabled && (
+                            <td className="py-3 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums">
+                              {fmtIDR(row.commissionIdr)}
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>
@@ -1374,13 +1527,13 @@ export function AdminDashboard({
           {tab === 'users' && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+                <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg overflow-x-auto max-w-full">
                   {(['all', 'pembeli', 'sales', 'pengirim', 'admin'] as const).map((r) => (
                     <button
                       key={r}
                       type="button"
                       onClick={() => setUserRoleTab(r)}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                         userRoleTab === r ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -1389,15 +1542,15 @@ export function AdminDashboard({
                   ))}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative">
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                  <div className="relative flex-1 min-w-[160px] sm:flex-initial">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
                       value={userSearch}
                       onChange={(e) => setUserSearch(e.target.value)}
                       placeholder="Cari nama / email / WA..."
-                      className="h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs w-56 focus:outline-none focus:border-blue-600"
+                      className="h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs w-full sm:w-56 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
                     />
                   </div>
                   <button
@@ -1406,7 +1559,7 @@ export function AdminDashboard({
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 whitespace-nowrap"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    Tambah Sales / Pengirim
+                    Tambah Akun / Tim
                   </button>
                 </div>
               </div>
@@ -1484,15 +1637,15 @@ export function AdminDashboard({
                   <ClipboardList className="w-4 h-4" />
                   <span>Log audit bersifat permanen dan tidak dapat diubah atau dihapus.</span>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative">
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                  <div className="relative flex-1 min-w-[160px] sm:flex-initial">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
                       value={auditSearch}
                       onChange={(e) => setAuditSearch(e.target.value)}
                       placeholder="Cari aktivitas..."
-                      className="h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs w-60 focus:outline-none focus:border-blue-600"
+                      className="h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs w-full sm:w-60 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
                     />
                   </div>
                   <button
@@ -1546,6 +1699,7 @@ export function AdminDashboard({
           {/* TAB: SETTINGS & MULTI-BANK */}
           {tab === 'settings' && (
             <div className="space-y-6">
+              <CashSarBanner settings={settings} role="admin" onManage={openCashSarModal} />
               <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
                 <div className="flex items-center justify-between gap-3 flex-wrap">
                   <div className="flex items-center gap-2">
@@ -1568,33 +1722,43 @@ export function AdminDashboard({
                       {editingBank.id ? 'Edit Rekening Bank' : 'Tambah Rekening Bank Baru'}
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <input
-                        type="text"
-                        value={editingBank.bankName}
-                        onChange={(e) => setEditingBank({ ...editingBank, bankName: e.target.value })}
-                        placeholder="Nama Bank (BCA / BRI / BSI)"
-                        maxLength={LIMITS.BANK_NAME_MAX}
-                        required
-                        className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs"
-                      />
-                      <input
-                        type="text"
-                        value={editingBank.bankAccount}
-                        onChange={(e) => setEditingBank({ ...editingBank, bankAccount: e.target.value })}
-                        placeholder="Nomor Rekening"
-                        maxLength={LIMITS.BANK_ACCOUNT_MAX}
-                        required
-                        className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs font-mono tabular-nums"
-                      />
-                      <input
-                        type="text"
-                        value={editingBank.bankHolder}
-                        onChange={(e) => setEditingBank({ ...editingBank, bankHolder: e.target.value })}
-                        placeholder="Atas Nama"
-                        maxLength={LIMITS.BANK_HOLDER_MAX}
-                        required
-                        className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs"
-                      />
+                      <label className="block space-y-1 min-w-0">
+                        <span className="block text-[11px] font-medium text-slate-600">Nama Bank *</span>
+                        <input
+                          type="text"
+                          value={editingBank.bankName}
+                          onChange={(e) => setEditingBank({ ...editingBank, bankName: e.target.value })}
+                          placeholder="BCA / BRI / BSI"
+                          maxLength={LIMITS.BANK_NAME_MAX}
+                          required
+                          className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-base sm:text-xs focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                        />
+                      </label>
+                      <label className="block space-y-1 min-w-0">
+                        <span className="block text-[11px] font-medium text-slate-600">Nomor Rekening *</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={editingBank.bankAccount}
+                          onChange={(e) => setEditingBank({ ...editingBank, bankAccount: e.target.value })}
+                          placeholder="1234567890"
+                          maxLength={LIMITS.BANK_ACCOUNT_MAX}
+                          required
+                          className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-base sm:text-xs font-mono tabular-nums focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                        />
+                      </label>
+                      <label className="block space-y-1 min-w-0">
+                        <span className="block text-[11px] font-medium text-slate-600">Atas Nama *</span>
+                        <input
+                          type="text"
+                          value={editingBank.bankHolder}
+                          onChange={(e) => setEditingBank({ ...editingBank, bankHolder: e.target.value })}
+                          placeholder="Nama pemilik rekening"
+                          maxLength={LIMITS.BANK_HOLDER_MAX}
+                          required
+                          className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-base sm:text-xs focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                        />
+                      </label>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
@@ -1673,44 +1837,81 @@ export function AdminDashboard({
               </section>
 
               <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6">
-                <h2 className="text-base font-semibold text-slate-900 mb-4">Pengaturan Kurs &amp; Komisi</h2>
-                <form onSubmit={handleSaveSettings} className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-2xl">
-                  <label className="block space-y-1.5">
-                    <span className="text-xs font-medium text-slate-600">Nama Usaha</span>
+                <h2 className="text-base font-semibold text-slate-900 mb-4">Pengaturan Kurs, WhatsApp CS &amp; Komisi</h2>
+                <form onSubmit={handleSaveSettings} className="space-y-4 max-w-2xl">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <label className="block space-y-1.5 min-w-0">
+                      <span className="block text-xs font-medium text-slate-600">Nama Usaha</span>
+                      <input
+                        type="text"
+                        value={bizName}
+                        onChange={(e) => setBizName(e.target.value)}
+                        maxLength={LIMITS.NAME_MAX}
+                        required
+                        className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                      />
+                    </label>
+                    <label className="block space-y-1.5 min-w-0">
+                      <span className="block text-xs font-medium text-slate-600">No. WhatsApp Admin / CS (opsional)</span>
+                      <input
+                        type="tel"
+                        inputMode="tel"
+                        value={supportPhoneInput}
+                        onChange={(e) => setSupportPhoneInput(e.target.value)}
+                        placeholder="08xxxxxxxxxx (tampil di halaman login)"
+                        maxLength={22}
+                        className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                      />
+                    </label>
+                    <label className="block space-y-1.5 min-w-0">
+                      <span className="block text-xs font-medium text-slate-600">Kurs Default (IDR / SAR)</span>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min={LIMITS.MIN_KURS}
+                        max={LIMITS.MAX_KURS}
+                        step="1"
+                        value={defaultKurs}
+                        onChange={(e) => setDefaultKurs(e.target.value)}
+                        required
+                        className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                      />
+                    </label>
+                    <label className="block space-y-1.5 min-w-0">
+                      <span className="block text-xs font-medium text-slate-600">
+                        Komisi PIC / Agen (%) {commEnabled ? '' : '(Nonaktif)'}
+                      </span>
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min="0"
+                        max={LIMITS.MAX_COMMISSION}
+                        step="0.1"
+                        value={commRate}
+                        disabled={!commEnabled}
+                        onChange={(e) => setCommRate(e.target.value)}
+                        required
+                        className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 disabled:bg-slate-100 disabled:text-slate-400"
+                      />
+                    </label>
+                  </div>
+
+                  <label className="flex items-start gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
                     <input
-                      type="text"
-                      value={bizName}
-                      onChange={(e) => setBizName(e.target.value)}
-                      required
-                      className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
+                      type="checkbox"
+                      checked={commEnabled}
+                      onChange={(e) => setCommEnabled(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 accent-emerald-600 rounded"
                     />
+                    <div className="text-xs leading-relaxed">
+                      <div className="font-semibold text-slate-900">Aktifkan Komisi PIC / Agen (Opsional)</div>
+                      <div className="text-slate-500">
+                        Jika dinonaktifkan, kolom komisi tidak akan ditampilkan di dasbor PIC / Agen, tabel performa, maupun laporan PDF.
+                      </div>
+                    </div>
                   </label>
-                  <label className="block space-y-1.5">
-                    <span className="text-xs font-medium text-slate-600">Kurs Default (IDR / SAR)</span>
-                    <input
-                      type="number"
-                      min={LIMITS.MIN_KURS}
-                      max={LIMITS.MAX_KURS}
-                      value={defaultKurs}
-                      onChange={(e) => setDefaultKurs(e.target.value)}
-                      required
-                      className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
-                    />
-                  </label>
-                  <label className="block space-y-1.5">
-                    <span className="text-xs font-medium text-slate-600">Komisi Sales (%)</span>
-                    <input
-                      type="number"
-                      min="0"
-                      max={LIMITS.MAX_COMMISSION}
-                      step="0.1"
-                      value={commRate}
-                      onChange={(e) => setCommRate(e.target.value)}
-                      required
-                      className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
-                    />
-                  </label>
-                  <div className="sm:col-span-3">
+
+                  <div>
                     <button
                       type="submit"
                       disabled={savingSettings}
@@ -1754,14 +1955,14 @@ export function AdminDashboard({
         >
           <div className="space-y-4">
             <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-slate-600">Alasan Penolakan</span>
+              <span className="block text-xs font-medium text-slate-600">Alasan Penolakan</span>
               <input
                 type="text"
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}
                 placeholder="Contoh: Dana belum masuk mutasi rekening"
                 maxLength={300}
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
               />
             </label>
             <div className="flex justify-end gap-2">
@@ -1787,51 +1988,85 @@ export function AdminDashboard({
 
       {showAddCustomer && (
         <Modal title="Tambah Pembeli Manual" onClose={() => setShowAddCustomer(false)}>
-          <form onSubmit={handleAddCustomer} className="space-y-3">
-            <input
-              type="text"
-              value={custName}
-              onChange={(e) => setCustName(e.target.value)}
-              placeholder="Nama lengkap pembeli"
-              maxLength={LIMITS.NAME_MAX}
-              required
-              className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
-            />
-            <input
-              type="tel"
-              value={custPhone}
-              onChange={(e) => setCustPhone(e.target.value)}
-              placeholder="No. WhatsApp (08xxxxxxxxxx)"
-              required
-              className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
-            />
-            <select
-              value={custSalesId}
-              onChange={(e) => setCustSalesId(e.target.value)}
-              className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm bg-white"
-            >
-              <option value="">Sales default (Admin)</option>
-              {staffList
-                .filter((s) => s.active && (s.role === 'sales' || s.role === 'admin'))
-                .map((s) => (
-                  <option key={s.uid} value={s.uid}>
-                    {s.name}
-                  </option>
-                ))}
-            </select>
-            <input
-              type="text"
-              value={custNotes}
-              onChange={(e) => setCustNotes(e.target.value)}
-              placeholder="Catatan (opsional)"
-              maxLength={500}
-              className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
-            />
+          <form onSubmit={handleAddCustomer} className="space-y-3.5">
+            <label className="block space-y-1">
+              <span className="block text-xs font-medium text-slate-600">Nama Lengkap Pembeli *</span>
+              <input
+                type="text"
+                value={custName}
+                onChange={(e) => setCustName(e.target.value)}
+                placeholder="Nama lengkap pembeli"
+                maxLength={LIMITS.NAME_MAX}
+                required
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="block text-xs font-medium text-slate-600">No. WhatsApp *</span>
+              <input
+                type="tel"
+                inputMode="tel"
+                value={custPhone}
+                onChange={(e) => setCustPhone(e.target.value)}
+                placeholder="08xxxxxxxxxx"
+                maxLength={22}
+                required
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="block text-xs font-medium text-slate-600">Email Google Pembeli (opsional)</span>
+              <input
+                type="email"
+                inputMode="email"
+                value={custEmail}
+                onChange={(e) => setCustEmail(e.target.value)}
+                placeholder="pembeli@gmail.com (agar bisa login)"
+                maxLength={200}
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="block text-xs font-medium text-slate-600">PIC / Agen Penanggung Jawab</span>
+              <select
+                value={custSalesId}
+                onChange={(e) => setCustSalesId(e.target.value)}
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm bg-white focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+              >
+                <option value="">Default (Admin)</option>
+                {staffList
+                  .filter((s) => s.active && (s.role === 'sales' || s.role === 'admin'))
+                  .map((s) => (
+                    <option key={s.uid} value={s.uid}>
+                      {s.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <label className="block space-y-1">
+              <span className="block text-xs font-medium text-slate-600">Catatan (opsional)</span>
+              <input
+                type="text"
+                value={custNotes}
+                onChange={(e) => setCustNotes(e.target.value)}
+                placeholder="Catatan tambahan"
+                maxLength={500}
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+              />
+            </label>
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setShowAddCustomer(false)} className="px-4 py-2 text-sm border border-slate-200 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setShowAddCustomer(false)}
+                className="px-4 py-2 text-sm border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50"
+              >
                 Batal
               </button>
-              <button type="submit" disabled={savingCust} className="px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg">
+              <button
+                type="submit"
+                disabled={savingCust}
+                className="px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
+              >
                 {savingCust ? 'Menyimpan...' : 'Simpan'}
               </button>
             </div>
@@ -1847,36 +2082,37 @@ export function AdminDashboard({
         >
           <form onSubmit={handleSaveUser} className="space-y-4">
             <label className="block space-y-1">
-              <span className="text-xs font-medium text-slate-600">Nama Lengkap</span>
+              <span className="block text-xs font-medium text-slate-600">Nama Lengkap</span>
               <input
                 type="text"
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
                 maxLength={LIMITS.NAME_MAX}
                 required
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium text-slate-600">No. WhatsApp</span>
+              <span className="block text-xs font-medium text-slate-600">No. WhatsApp</span>
               <input
                 type="tel"
+                inputMode="tel"
                 value={editPhone}
                 onChange={(e) => setEditPhone(e.target.value)}
                 maxLength={22}
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-xs font-medium text-slate-600">Peran (Role)</span>
+              <span className="block text-xs font-medium text-slate-600">Peran (Role)</span>
               <select
                 value={editRole}
                 disabled={editingUser.email === BOOTSTRAP_ADMIN_EMAIL}
                 onChange={(e) => setEditRole(e.target.value as UserRole)}
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm bg-white disabled:opacity-60"
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm bg-white disabled:opacity-60 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
               >
                 <option value="pembeli">Pembeli</option>
-                <option value="sales">Sales</option>
+                <option value="sales">PIC / Agen</option>
                 <option value="pengirim">Pengirim / Kurir</option>
                 <option value="admin">Admin</option>
               </select>
@@ -1892,10 +2128,18 @@ export function AdminDashboard({
               Akun Aktif
             </label>
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setEditingUser(null)} className="px-4 py-2 text-sm border border-slate-200 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setEditingUser(null)}
+                className="px-4 py-2 text-sm border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50"
+              >
                 Batal
               </button>
-              <button type="submit" disabled={savingUser} className="px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg">
+              <button
+                type="submit"
+                disabled={savingUser}
+                className="px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
+              >
                 {savingUser ? 'Menyimpan...' : 'Simpan Perubahan'}
               </button>
             </div>
@@ -1914,9 +2158,10 @@ export function AdminDashboard({
               Pilih data pembeli (CRM) berdasarkan nomor WhatsApp yang telah diverifikasi. Semua riwayat pesanan dan transaksi pembeli tersebut akan otomatis tersinkron ke akun Google ini.
             </p>
             <select
+              aria-label="Profil pembeli"
               value={selectedLinkCustId}
               onChange={(e) => setSelectedLinkCustId(e.target.value)}
-              className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm bg-white"
+              className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm bg-white focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
             >
               <option value="">Pilih profil pembeli...</option>
               {customers.map((c) => (
@@ -1944,14 +2189,14 @@ export function AdminDashboard({
 
       {showAddStaff && (
         <Modal
-          title="Tambah Sales atau Pengirim"
-          subtitle="Bisa langsung dipakai meski mereka belum pernah masuk ke aplikasi."
+          title="Daftarkan Akun Baru"
+          subtitle="Hanya email yang didaftarkan di sini (atau pembeli yang ditambahkan PIC / Agen) yang dapat masuk ke aplikasi."
           onClose={() => setShowAddStaff(false)}
           maxWidthClass="max-w-md"
         >
           <form onSubmit={handleSaveStaff} className="space-y-4">
-            <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-lg">
-              {(['sales', 'pengirim'] as const).map((r) => (
+            <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-lg">
+              {(['sales', 'pengirim', 'pembeli'] as const).map((r) => (
                 <button
                   key={r}
                   type="button"
@@ -1960,34 +2205,42 @@ export function AdminDashboard({
                     staffRoleInput === r ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {r === 'sales' ? 'Sales' : 'Pengirim / Kurir'}
+                  {r === 'sales' ? 'PIC / Agen' : r === 'pengirim' ? 'Pengirim' : 'Pembeli'}
                 </button>
               ))}
             </div>
 
             <label className="block space-y-1">
-              <span className="text-xs font-medium text-slate-600">Nama Lengkap *</span>
+              <span className="block text-xs font-medium text-slate-600">Nama Lengkap *</span>
               <input
                 type="text"
                 value={staffNameInput}
                 onChange={(e) => setStaffNameInput(e.target.value)}
-                placeholder={staffRoleInput === 'sales' ? 'Contoh: Budi Santoso' : 'Contoh: Hasan Kurir'}
+                placeholder={
+                  staffRoleInput === 'sales'
+                    ? 'Contoh: Budi Santoso'
+                    : staffRoleInput === 'pengirim'
+                      ? 'Contoh: Hasan Kurir'
+                      : 'Contoh: Ahmad Ufuq'
+                }
                 maxLength={LIMITS.NAME_MAX}
                 required
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
               />
             </label>
 
             <label className="block space-y-1">
-              <span className="text-xs font-medium text-slate-600">Email Google (Gmail) *</span>
+              <span className="block text-xs font-medium text-slate-600">Email Google (Gmail) *</span>
               <input
                 type="email"
+                inputMode="email"
+                autoComplete="email"
                 value={staffEmailInput}
                 onChange={(e) => setStaffEmailInput(e.target.value)}
                 placeholder="contoh@gmail.com"
                 maxLength={200}
                 required
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
               />
               {staffEmailInput.trim().includes('@') && (
                 <span className="block text-[11px] pt-0.5 text-slate-500">
@@ -1999,14 +2252,15 @@ export function AdminDashboard({
             </label>
 
             <label className="block space-y-1">
-              <span className="text-xs font-medium text-slate-600">No. WhatsApp (opsional)</span>
+              <span className="block text-xs font-medium text-slate-600">No. WhatsApp (opsional)</span>
               <input
                 type="tel"
+                inputMode="tel"
                 value={staffPhoneInput}
                 onChange={(e) => setStaffPhoneInput(e.target.value)}
                 placeholder="08xxxxxxxxxx"
                 maxLength={22}
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
               />
             </label>
 
@@ -2024,7 +2278,146 @@ export function AdminDashboard({
                 className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
               >
                 {savingStaff && <Loader2 className="w-4 h-4 animate-spin" />}
-                {savingStaff ? 'Menyimpan...' : `Simpan ${staffRoleInput === 'sales' ? 'Sales' : 'Pengirim'}`}
+                {savingStaff
+                  ? 'Menyimpan...'
+                  : `Simpan ${staffRoleInput === 'sales' ? 'PIC / Agen' : staffRoleInput === 'pengirim' ? 'Pengirim' : 'Pembeli'}`}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {showCashSarModal && (
+        <Modal
+          title="Update Saldo Cash SAR & Rate"
+          subtitle="Perubahan langsung tampil real-time di halaman Admin, PIC / Agen, Pembeli, dan Pengirim."
+          onClose={() => setShowCashSarModal(false)}
+          maxWidthClass="max-w-md"
+        >
+          <form onSubmit={handleSaveCashSar} className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3 text-xs">
+              <div>
+                <div className="text-slate-500">Saldo Cash SAR Saat Ini</div>
+                <div className="font-mono font-bold text-base text-slate-900 tabular-nums mt-0.5">
+                  {fmtSAR(currentCashSar)}
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="text-slate-500">Rate Aktif Saat Ini</div>
+                <div className="font-mono font-bold text-base text-emerald-700 tabular-nums mt-0.5">
+                  {fmtIDR(settings?.defaultKurs ?? 4865)}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-lg">
+              {(
+                [
+                  { id: 'add', label: 'Tambah (+)' },
+                  { id: 'subtract', label: 'Kurangi (−)' },
+                  { id: 'set', label: 'Atur Langsung' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setSarMode(opt.id)}
+                  className={`py-2 text-xs font-semibold rounded-md transition-colors ${
+                    sarMode === opt.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <label className="block space-y-1">
+              <span className="block text-xs font-medium text-slate-600">
+                {sarMode === 'add'
+                  ? 'Jumlah Penambahan Cash SAR'
+                  : sarMode === 'subtract'
+                    ? 'Jumlah Pengurangan Cash SAR'
+                    : 'Total Saldo Cash SAR Baru'}
+              </span>
+              <input
+                type="number"
+                inputMode="decimal"
+                min="0"
+                max={LIMITS.MAX_CASH_SAR}
+                step="any"
+                value={sarAmount}
+                onChange={(e) => setSarAmount(e.target.value)}
+                placeholder="Contoh: 10000"
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="block text-xs font-medium text-slate-600">Rate / Kurs Update (IDR per 1 SAR) *</span>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={LIMITS.MIN_KURS}
+                max={LIMITS.MAX_KURS}
+                step="1"
+                value={sarNextKurs}
+                onChange={(e) => setSarNextKurs(e.target.value)}
+                placeholder="Contoh: 4865"
+                required
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+              />
+            </label>
+
+            <div
+              className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                previewNextSar < 0
+                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                  : 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+              }`}
+            >
+              <div>
+                <div className="font-medium opacity-80">Pratinjau Saldo Akhir Cash SAR</div>
+                <div className="font-mono font-bold text-base tabular-nums mt-0.5">
+                  {previewNextSar < 0 ? 'Saldo tidak cukup' : fmtSAR(previewNextSar)}
+                </div>
+              </div>
+              {previewNextSar >= 0 && previewKurs > 0 && (
+                <div className="text-right">
+                  <div className="opacity-80">Setara IDR</div>
+                  <div className="font-mono font-semibold tabular-nums mt-0.5">
+                    {fmtIDR(Math.round(previewNextSar * previewKurs))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <label className="block space-y-1">
+              <span className="block text-xs font-medium text-slate-600">Catatan (opsional)</span>
+              <input
+                type="text"
+                value={sarNote}
+                onChange={(e) => setSarNote(e.target.value)}
+                placeholder="Contoh: Stok baru tiba dari Makkah / update pagi"
+                maxLength={160}
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowCashSarModal(false)}
+                className="px-4 py-2 text-sm border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={savingCashSar || previewNextSar < 0}
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {savingCashSar && <Loader2 className="w-4 h-4 animate-spin" />}
+                {savingCashSar ? 'Menyimpan...' : 'Simpan & Publikasikan'}
               </button>
             </div>
           </form>

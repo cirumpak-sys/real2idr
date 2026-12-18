@@ -10,6 +10,7 @@ import {
   type UserRole,
 } from '../types';
 import {
+  buildAdminOrderNotification,
   buildBuyerMessage,
   buildBuyerReply,
   buildSenderMessage,
@@ -33,6 +34,7 @@ interface OrderCardProps {
   onViewProof?: (order: OrderRecord) => void;
   onOpenAddStaff?: (defaultRole: 'sales' | 'pengirim') => void;
   businessName?: string;
+  supportPhone?: string;
   onUpdateSalesNotes?: (
     order: OrderRecord,
     fields: { tujuan: string; reservasi: string; ongkir: string; keterangan: string }
@@ -49,6 +51,7 @@ export function OrderCard({
   onViewProof,
   onOpenAddStaff,
   businessName,
+  supportPhone,
   onUpdateSalesNotes,
 }: OrderCardProps) {
   const { notify } = useToast();
@@ -75,8 +78,13 @@ export function OrderCard({
 
   const buyerWa = waLink(order.buyerPhone, buildBuyerMessage(order));
   const senderWa = waLink(order.senderPhone, buildSenderMessage(order));
-  const salesReplyWa = waLink(order.salesPhone, buildBuyerReply(order));
-  const senderConfirmWa = waLink(order.salesPhone, buildSenderReply(order));
+  const salesReplyWa = waLink(order.salesPhone || supportPhone, buildBuyerReply(order));
+  const senderConfirmWa = waLink(order.salesPhone || supportPhone, buildSenderReply(order));
+  const recipientWa = waLink(
+    order.buyerPhone,
+    `Halo ${order.customerName}, saya ${order.senderName || 'Pengirim'} dari Hamra Exchange terkait pesanan *${order.id}* (${fmtNum(order.nominal)} ${order.currency}).`
+  );
+  const adminOrderWa = waLink(supportPhone, buildAdminOrderNotification(order));
 
   const handleCopy = async () => {
     try {
@@ -179,26 +187,26 @@ export function OrderCard({
 
       {/* Key metadata row */}
       <div className="py-3 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-        <div>
+        <div className="min-w-0">
           <div className="text-slate-400">Tujuan</div>
           <div className="font-medium text-slate-800 truncate">{order.tujuan || '—'}</div>
         </div>
-        <div>
+        <div className="min-w-0">
           <div className="text-slate-400">Status Transfer</div>
-          <div className="font-medium text-slate-800 uppercase">{order.statusTransfer}</div>
+          <div className="font-medium text-slate-800 uppercase truncate">{order.statusTransfer}</div>
         </div>
-        <div>
-          <div className="text-slate-400">Sales</div>
-          <div className="font-medium text-slate-800 truncate inline-flex items-center gap-1">
-            <User className="w-3 h-3 text-slate-400" />
-            {order.salesName}
+        <div className="min-w-0">
+          <div className="text-slate-400">PIC / Agen</div>
+          <div className="font-medium text-slate-800 flex items-center gap-1 min-w-0">
+            <User className="w-3 h-3 text-slate-400 shrink-0" />
+            <span className="truncate">{order.salesName}</span>
           </div>
         </div>
-        <div>
+        <div className="min-w-0">
           <div className="text-slate-400">Pengirim</div>
-          <div className="font-medium text-slate-800 truncate inline-flex items-center gap-1">
-            <Truck className="w-3 h-3 text-slate-400" />
-            {order.senderName || 'Belum ditugaskan'}
+          <div className="font-medium text-slate-800 flex items-center gap-1 min-w-0">
+            <Truck className="w-3 h-3 text-slate-400 shrink-0" />
+            <span className="truncate">{order.senderName || 'Belum ditugaskan'}</span>
           </div>
         </div>
       </div>
@@ -221,7 +229,7 @@ export function OrderCard({
                 value={order.status}
                 disabled={busy}
                 onChange={(e) => handleStatusChange(e.target.value as OrderStatus)}
-                className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600"
+                className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 max-w-full focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
               >
                 <option value={order.status}>{STATUS_META[order.status].label} (Saat ini)</option>
                 {allowedNext.map((st) => (
@@ -242,7 +250,7 @@ export function OrderCard({
                   value={order.senderId || ''}
                   disabled={busy}
                   onChange={(e) => handleSenderChange(e.target.value)}
-                  className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600"
+                  className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 max-w-full focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
                 >
                   <option value="">Pilih pengirim...</option>
                   {senderOptions.map((s) => (
@@ -270,39 +278,51 @@ export function OrderCard({
 
       {/* Sales Pending Order Edit Form */}
       {role === 'sales' && editingNotes && (
-        <form onSubmit={handleSaveNotes} className="py-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-          <input
-            type="text"
-            value={noteTujuan}
-            onChange={(e) => setNoteTujuan(e.target.value)}
-            placeholder="Tujuan"
-            maxLength={LIMITS.TUJUAN_MAX}
-            className="h-9 px-3 rounded-lg border border-slate-300 bg-white"
-          />
-          <input
-            type="text"
-            value={noteReservasi}
-            onChange={(e) => setNoteReservasi(e.target.value)}
-            placeholder="Reservasi"
-            maxLength={LIMITS.RESERVASI_MAX}
-            className="h-9 px-3 rounded-lg border border-slate-300 bg-white"
-          />
-          <input
-            type="text"
-            value={noteOngkir}
-            onChange={(e) => setNoteOngkir(e.target.value)}
-            placeholder="Ongkir"
-            maxLength={LIMITS.ONGKIR_MAX}
-            className="h-9 px-3 rounded-lg border border-slate-300 bg-white"
-          />
-          <input
-            type="text"
-            value={noteKeterangan}
-            onChange={(e) => setNoteKeterangan(e.target.value)}
-            placeholder="Keterangan tambahan"
-            maxLength={LIMITS.KETERANGAN_MAX}
-            className="h-9 px-3 rounded-lg border border-slate-300 bg-white"
-          />
+        <form onSubmit={handleSaveNotes} className="py-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <label className="block space-y-1 min-w-0">
+            <span className="block text-[11px] font-medium text-slate-600">Tujuan</span>
+            <input
+              type="text"
+              value={noteTujuan}
+              onChange={(e) => setNoteTujuan(e.target.value)}
+              placeholder="Tujuan pengiriman"
+              maxLength={LIMITS.TUJUAN_MAX}
+              className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+            />
+          </label>
+          <label className="block space-y-1 min-w-0">
+            <span className="block text-[11px] font-medium text-slate-600">Reservasi</span>
+            <input
+              type="text"
+              value={noteReservasi}
+              onChange={(e) => setNoteReservasi(e.target.value)}
+              placeholder="Kode / nama reservasi"
+              maxLength={LIMITS.RESERVASI_MAX}
+              className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+            />
+          </label>
+          <label className="block space-y-1 min-w-0">
+            <span className="block text-[11px] font-medium text-slate-600">Ongkir</span>
+            <input
+              type="text"
+              value={noteOngkir}
+              onChange={(e) => setNoteOngkir(e.target.value)}
+              placeholder="Gratis / nominal"
+              maxLength={LIMITS.ONGKIR_MAX}
+              className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+            />
+          </label>
+          <label className="block space-y-1 min-w-0">
+            <span className="block text-[11px] font-medium text-slate-600">Keterangan</span>
+            <input
+              type="text"
+              value={noteKeterangan}
+              onChange={(e) => setNoteKeterangan(e.target.value)}
+              placeholder="Keterangan tambahan"
+              maxLength={LIMITS.KETERANGAN_MAX}
+              className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+            />
+          </label>
           <div className="sm:col-span-2 flex justify-end gap-2">
             <button
               type="button"
@@ -356,6 +376,18 @@ export function OrderCard({
           </a>
         )}
 
+        {role === 'sales' && adminOrderWa && (
+          <a
+            href={adminOrderWa}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            Kirim ke Admin
+          </a>
+        )}
+
         {role === 'pembeli' && salesReplyWa && (
           <a
             href={salesReplyWa}
@@ -364,7 +396,7 @@ export function OrderCard({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition-colors whitespace-nowrap"
           >
             <MessageCircle className="w-3.5 h-3.5" />
-            Konfirmasi ke Sales
+            Konfirmasi ke PIC / Agen
           </a>
         )}
 
@@ -377,6 +409,18 @@ export function OrderCard({
           >
             <MessageCircle className="w-3.5 h-3.5" />
             Konfirmasi ke Admin
+          </a>
+        )}
+
+        {role === 'pengirim' && recipientWa && (
+          <a
+            href={recipientWa}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors whitespace-nowrap"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            Hubungi Penerima
           </a>
         )}
 

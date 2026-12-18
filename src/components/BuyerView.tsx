@@ -6,6 +6,7 @@ import {
   Copy,
   FileDown,
   Loader2,
+  MessageCircle,
   Plus,
   Upload,
   Wallet,
@@ -14,12 +15,13 @@ import {
   LIMITS,
   type BankAccount,
   type CustomerRecord,
+  type GlobalSettings,
   type OrderRecord,
   type TransactionRecord,
   type TxMethod,
   type UserProfile,
 } from '../types';
-import { compressImageSecure, fmtIDR, makeId } from '../lib/format';
+import { compressImageSecure, fmtIDR, makeId, supportWaLink } from '../lib/format';
 import { exportBuyerStatementPdf } from '../lib/pdf';
 import { submitDepositRequest, updateOwnContactPhone } from '../lib/services';
 import { extractFriendlyError } from '../firebase';
@@ -27,6 +29,7 @@ import { useToast } from './ToastProvider';
 import { OrderCard } from './OrderCard';
 import { TxTable } from './TxTable';
 import { ProofViewerModal } from './Modal';
+import { CashSarBanner } from './CashSarBanner';
 
 interface BuyerViewProps {
   user: UserProfile;
@@ -34,7 +37,9 @@ interface BuyerViewProps {
   banks: BankAccount[];
   orders: OrderRecord[];
   transactions: TransactionRecord[];
+  settings?: GlobalSettings | null;
   businessName?: string;
+  supportPhone?: string;
   onProfileUpdated: (name: string, phone: string) => void;
 }
 
@@ -44,7 +49,9 @@ export function BuyerView({
   banks,
   orders,
   transactions,
+  settings = null,
   businessName,
+  supportPhone,
   onProfileUpdated,
 }: BuyerViewProps) {
   const { notify } = useToast();
@@ -139,7 +146,8 @@ export function BuyerView({
   // Unlinked Buyer Onboarding Banner
   if (!customer || !user.customerId) {
     return (
-      <div className="max-w-2xl mx-auto space-y-6">
+      <div className="max-w-3xl mx-auto space-y-6">
+        <CashSarBanner settings={settings} role="pembeli" />
         <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8">
           <div className="flex items-start gap-3 mb-5">
             <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
@@ -156,40 +164,55 @@ export function BuyerView({
           <form onSubmit={handleSaveProfile} className="space-y-4 pt-4 border-t border-slate-100">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-slate-600">Nama Lengkap</span>
+                <span className="block text-xs font-medium text-slate-600">Nama Lengkap</span>
                 <input
                   type="text"
                   value={nameInput}
                   onChange={(e) => setNameInput(e.target.value)}
                   maxLength={LIMITS.NAME_MAX}
                   required
-                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm focus:outline-none focus:border-blue-600"
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
                 />
               </label>
               <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-slate-600">Nomor WhatsApp Terdaftar</span>
+                <span className="block text-xs font-medium text-slate-600">Nomor WhatsApp Terdaftar</span>
                 <input
                   type="tel"
+                  inputMode="tel"
                   value={phoneInput}
                   onChange={(e) => setPhoneInput(e.target.value)}
                   placeholder="08xxxxxxxxxx"
                   maxLength={22}
                   required
-                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums focus:outline-none focus:border-blue-600"
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
                 />
               </label>
             </div>
             <div className="text-xs text-slate-500">
               Email Google terverifikasi: <strong className="text-slate-700">{user.email}</strong>
             </div>
-            <button
-              type="submit"
-              disabled={savingProfile}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors disabled:opacity-60"
-            >
-              {savingProfile && <Loader2 className="w-4 h-4 animate-spin" />}
-              Simpan Data untuk Verifikasi Admin
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="submit"
+                disabled={savingProfile}
+                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors disabled:opacity-60"
+              >
+                {savingProfile && <Loader2 className="w-4 h-4 animate-spin" />}
+                Simpan Data untuk Verifikasi Admin
+              </button>
+              <a
+                href={supportWaLink(
+                  supportPhone,
+                  `Halo Admin / PIC / Agen Hamra Exchange, saya ${nameInput || user.name} (${user.email}) WA ${phoneInput || '-'} mohon bantuan penautan akun pembeli.`
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition-colors"
+              >
+                <MessageCircle className="w-4 h-4" />
+                Hubungi via WhatsApp
+              </a>
+            </div>
           </form>
         </div>
       </div>
@@ -198,6 +221,8 @@ export function BuyerView({
 
   return (
     <div className="space-y-6">
+      <CashSarBanner settings={settings} role="pembeli" />
+
       {/* Balance Hero Card */}
       <div className="bg-slate-900 text-white rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -234,6 +259,18 @@ export function BuyerView({
             <FileDown className="w-4 h-4" />
             Unduh PDF
           </button>
+          <a
+            href={supportWaLink(
+              supportPhone,
+              `Halo Admin / PIC / Agen Hamra Exchange, saya ${customer.name} (WA ${customer.phone}) ingin konfirmasi saldo / pesanan.`
+            )}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-emerald-300 bg-slate-800 border border-slate-700 rounded-xl hover:bg-slate-700 transition-colors whitespace-nowrap"
+          >
+            <MessageCircle className="w-4 h-4" />
+            WhatsApp Admin
+          </a>
           <button
             type="button"
             onClick={() => setShowDeposit((v) => !v)}
@@ -319,41 +356,42 @@ export function BuyerView({
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-slate-600">Jumlah Deposit (IDR) *</span>
+            <label className="block space-y-1.5 min-w-0">
+              <span className="block text-xs font-medium text-slate-600">Jumlah Deposit (IDR) *</span>
               <input
                 type="number"
+                inputMode="numeric"
                 min="1000"
                 max={LIMITS.MAX_DEPOSIT_IDR}
-                step="1000"
+                step="1"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
                 placeholder="500000"
                 required
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums focus:outline-none focus:border-emerald-600"
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
               />
             </label>
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-slate-600">Metode Transfer</span>
+            <label className="block space-y-1.5 min-w-0">
+              <span className="block text-xs font-medium text-slate-600">Metode Transfer</span>
               <select
                 value={method}
                 onChange={(e) => setMethod(e.target.value as TxMethod)}
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm bg-white focus:outline-none focus:border-emerald-600"
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm bg-white focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
               >
                 <option value="transfer">Transfer Bank</option>
                 <option value="ewallet">E-Wallet</option>
                 <option value="cash">Setor Tunai</option>
               </select>
             </label>
-            <label className="block space-y-1.5 sm:col-span-2">
-              <span className="text-xs font-medium text-slate-600">Catatan Pengirim</span>
+            <label className="block space-y-1.5 sm:col-span-2 min-w-0">
+              <span className="block text-xs font-medium text-slate-600">Catatan Pengirim</span>
               <input
                 type="text"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder="Contoh: Transfer dari rekening BCA a.n Budi"
                 maxLength={LIMITS.NOTE_MAX}
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm focus:outline-none focus:border-emerald-600"
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
               />
             </label>
           </div>
@@ -429,6 +467,7 @@ export function BuyerView({
                 order={o}
                 role="pembeli"
                 businessName={businessName}
+                supportPhone={supportPhone}
                 onViewProof={(ord) => setViewProofOrder(ord)}
               />
             ))}

@@ -43,6 +43,7 @@ export function OrderForm({
   const [date, setDate] = useState(todayStr());
   const [customerName, setCustomerName] = useState('');
   const [buyerPhone, setBuyerPhone] = useState('');
+  const [buyerEmail, setBuyerEmail] = useState('');
   const [nominal, setNominal] = useState('');
   const [currency, setCurrency] = useState<CurrencyCode>('SAR');
   const [kurs, setKurs] = useState(String(defaultKurs || 4865));
@@ -87,6 +88,7 @@ export function OrderForm({
     setDate(todayStr());
     setCustomerName('');
     setBuyerPhone('');
+    setBuyerEmail('');
     setNominal('');
     setTujuan('');
     setReservasi('');
@@ -101,6 +103,7 @@ export function OrderForm({
   const handleSelectExisting = (c: CustomerRecord) => {
     setCustomerName(c.name);
     setBuyerPhone(c.phone);
+    setBuyerEmail(c.email || '');
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -114,6 +117,7 @@ export function OrderForm({
           date,
           customerName,
           buyerPhone,
+          buyerEmail: buyerEmail.trim() || undefined,
           nominal: Number(nominal),
           currency,
           kurs: Number(kurs),
@@ -128,18 +132,19 @@ export function OrderForm({
         },
         staffList
       );
+      const inviteNote = res.buyerInviteCreated ? ' & email login diaktifkan' : '';
       if (res.customerAutoCreated) {
         notify(
-          `Pesanan ${res.orderId} dibuat & pembeli baru (${customerName.trim()}) otomatis terdaftar!`,
+          `Pesanan ${res.orderId} dibuat & pembeli baru (${customerName.trim()}) otomatis terdaftar${inviteNote}!`,
           'success'
         );
       } else if (res.paidFromBalanceIdr > 0) {
         notify(
-          `Pesanan ${res.orderId} dibuat & saldo terpotong ${fmtIDR(res.paidFromBalanceIdr)}.`,
+          `Pesanan ${res.orderId} dibuat & saldo terpotong ${fmtIDR(res.paidFromBalanceIdr)}${inviteNote}.`,
           'success'
         );
       } else {
-        notify(`Pesanan ${res.orderId} berhasil disimpan.`, 'success');
+        notify(`Pesanan ${res.orderId} berhasil disimpan${inviteNote}.`, 'success');
       }
       resetForm();
       onCreated?.();
@@ -184,7 +189,7 @@ export function OrderForm({
           {matchedCustomer ? (
             <>
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-              <div>
+              <div className="min-w-0">
                 <span className="font-semibold">Pembeli sudah terdaftar: {matchedCustomer.name}</span>
                 <span className="text-emerald-700 ml-1">
                   · Total {matchedCustomer.totalOrders} order · Saldo {fmtIDR(matchedCustomer.balanceIdr)}
@@ -194,7 +199,7 @@ export function OrderForm({
           ) : (
             <>
               <UserPlus className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-              <div>
+              <div className="min-w-0">
                 <span className="font-semibold">Pembeli baru terdeteksi ({normalizedPhone})</span>
                 <span className="text-blue-700 ml-1">
                   · Sistem akan otomatis mendaftarkan pembeli ini saat pesanan pertama disimpan.
@@ -232,6 +237,7 @@ export function OrderForm({
         <Field label="No. WhatsApp Pembeli *">
           <input
             type="tel"
+            inputMode="tel"
             value={buyerPhone}
             onChange={(e) => setBuyerPhone(e.target.value)}
             placeholder="08xxxxxxxxxx"
@@ -241,32 +247,52 @@ export function OrderForm({
           />
         </Field>
 
-        <Field label="Nominal & Mata Uang *">
-          <div className="flex gap-2">
+        <Field label="Email Google Pembeli (Opsional)">
+          <input
+            type="email"
+            inputMode="email"
+            value={buyerEmail}
+            onChange={(e) => setBuyerEmail(e.target.value)}
+            placeholder="pembeli@gmail.com (agar bisa login)"
+            maxLength={200}
+            className={inputCls}
+          />
+        </Field>
+
+        <div className="space-y-1.5 min-w-0">
+          <label htmlFor="order-nominal" className="block text-xs font-medium text-slate-600">
+            Nominal &amp; Mata Uang *
+          </label>
+          <div className="flex items-center gap-2 min-w-0">
             <input
+              id="order-nominal"
               type="number"
-              min="0"
+              inputMode="decimal"
+              min="0.01"
+              max={LIMITS.MAX_AMOUNT_IDR}
               step="any"
               value={nominal}
               onChange={(e) => setNominal(e.target.value)}
-              placeholder="67420"
+              placeholder="Contoh: 5000"
               required
-              className={`${inputCls} flex-1 font-mono tabular-nums`}
+              className={`${baseControlCls} flex-1 min-w-0 font-mono tabular-nums`}
             />
             <select
+              aria-label="Mata Uang"
               value={currency}
               onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-              className={`${inputCls} w-24 font-medium`}
+              className={`${baseControlCls} w-24 shrink-0 font-semibold`}
             >
               <option value="SAR">SAR</option>
               <option value="IDR">IDR</option>
             </select>
           </div>
-        </Field>
+        </div>
 
         <Field label="Kurs (IDR per 1 SAR) *">
           <input
             type="number"
+            inputMode="numeric"
             min={LIMITS.MIN_KURS}
             max={LIMITS.MAX_KURS}
             step="1"
@@ -280,14 +306,17 @@ export function OrderForm({
           />
         </Field>
 
-        <Field label="Estimasi Konversi">
-          <div className="h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between text-sm font-mono tabular-nums">
-            <span className="text-slate-500 text-xs">{currency === 'SAR' ? 'Setara IDR' : 'Setara SAR'}</span>
-            <span className="font-semibold text-slate-900">
+        <div className="space-y-1.5 min-w-0">
+          <div className="text-xs font-medium text-slate-600">Estimasi Konversi</div>
+          <div className="h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-sm font-mono tabular-nums min-w-0">
+            <span className="text-slate-500 text-xs whitespace-nowrap">
+              {currency === 'SAR' ? 'Setara IDR' : 'Setara SAR'}
+            </span>
+            <span className="font-semibold text-slate-900 whitespace-nowrap truncate">
               {equivalent.idr > 0 ? (currency === 'SAR' ? fmtIDR(equivalent.idr) : fmtSAR(equivalent.sar)) : '—'}
             </span>
           </div>
-        </Field>
+        </div>
 
         <Field label="Tujuan">
           <input
@@ -338,7 +367,7 @@ export function OrderForm({
 
         {actor.role === 'admin' ? (
           <>
-            <Field label="Sales Penanggung Jawab">
+            <Field label="PIC / Agen Penanggung Jawab">
               <select value={salesId} onChange={(e) => setSalesId(e.target.value)} className={inputCls}>
                 <option value="">Admin langsung ({actor.name})</option>
                 {salesOptions.map((s) => (
@@ -348,30 +377,32 @@ export function OrderForm({
                 ))}
               </select>
             </Field>
-            <Field label="Pengirim / Kurir (Opsional)">
-              <select value={senderId} onChange={(e) => setSenderId(e.target.value)} className={inputCls}>
-                <option value="">
-                  {senderOptions.length === 0 ? 'Belum ada pengirim aktif' : 'Tugaskan nanti'}
-                </option>
-                {senderOptions.map((s) => (
-                  <option key={s.uid} value={s.uid}>
-                    {s.name}
+            <div className="space-y-1.5 min-w-0">
+              <Field label="Pengirim / Kurir (Opsional)">
+                <select value={senderId} onChange={(e) => setSenderId(e.target.value)} className={inputCls}>
+                  <option value="">
+                    {senderOptions.length === 0 ? 'Belum ada pengirim aktif' : 'Tugaskan nanti'}
                   </option>
-                ))}
-              </select>
+                  {senderOptions.map((s) => (
+                    <option key={s.uid} value={s.uid}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
               {senderOptions.length === 0 && onOpenAddStaff && (
                 <button
                   type="button"
                   onClick={() => onOpenAddStaff('pengirim')}
-                  className="text-[11px] font-medium text-emerald-700 hover:underline mt-1"
+                  className="text-[11px] font-medium text-emerald-700 hover:underline"
                 >
                   + Tambah Pengirim sekarang
                 </button>
               )}
-            </Field>
+            </div>
           </>
         ) : (
-          <Field label="Sales Penanggung Jawab">
+          <Field label="PIC / Agen Penanggung Jawab">
             <div className="h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center text-sm text-slate-700 font-medium">
               {actor.name}
             </div>
@@ -408,9 +439,9 @@ export function OrderForm({
             className="w-4 h-4 accent-emerald-600 rounded"
           />
           <Wallet className="w-4 h-4 text-emerald-600 shrink-0" />
-          <div className="flex-1">
+          <div className="flex-1 min-w-0">
             <span className="font-medium text-slate-900">Potong langsung dari saldo pembeli</span>
-            <span className="text-xs text-slate-500 ml-2 font-mono tabular-nums">
+            <span className="block sm:inline sm:ml-2 mt-0.5 sm:mt-0 text-xs text-slate-500 font-mono tabular-nums">
               Saldo: {fmtIDR(matchedCustomer.balanceIdr)}
               {equivalent.idr > 0 && ` · Tagihan: ${fmtIDR(equivalent.idr)}`}
             </span>
@@ -440,13 +471,15 @@ export function OrderForm({
   );
 }
 
-const inputCls =
-  'w-full h-10 px-3 rounded-lg bg-white border border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-colors';
+const baseControlCls =
+  'h-10 px-3 rounded-lg bg-white border border-slate-300 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-colors';
+
+const inputCls = `w-full ${baseControlCls}`;
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <label className="block space-y-1.5">
-      <span className="text-xs font-medium text-slate-600">{label}</span>
+    <label className="block space-y-1.5 min-w-0">
+      <span className="block text-xs font-medium text-slate-600">{label}</span>
       {children}
     </label>
   );

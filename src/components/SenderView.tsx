@@ -1,21 +1,24 @@
 import { useState } from 'react';
-import { Camera, CheckCircle2, FileDown, Loader2 } from 'lucide-react';
-import type { OrderRecord, UserProfile } from '../types';
-import { compressImageSecure } from '../lib/format';
+import { Camera, CheckCircle2, FileDown, Loader2, MessageCircle } from 'lucide-react';
+import type { GlobalSettings, OrderRecord, UserProfile } from '../types';
+import { compressImageSecure, supportWaLink } from '../lib/format';
 import { exportSenderReportPdf } from '../lib/pdf';
 import { submitDeliveryProof } from '../lib/services';
 import { extractFriendlyError } from '../firebase';
 import { useToast } from './ToastProvider';
 import { OrderCard } from './OrderCard';
 import { Modal, ProofViewerModal } from './Modal';
+import { CashSarBanner } from './CashSarBanner';
 
 interface SenderViewProps {
   user: UserProfile;
   orders: OrderRecord[];
+  settings?: GlobalSettings | null;
   businessName?: string;
+  supportPhone?: string;
 }
 
-export function SenderView({ user, orders, businessName }: SenderViewProps) {
+export function SenderView({ user, orders, settings = null, businessName, supportPhone }: SenderViewProps) {
   const { notify } = useToast();
   const [uploadOrder, setUploadOrder] = useState<OrderRecord | null>(null);
   const [proof, setProof] = useState<{ dataUrl: string; mimeType: 'image/jpeg' } | null>(null);
@@ -56,6 +59,7 @@ export function SenderView({ user, orders, businessName }: SenderViewProps) {
 
   return (
     <div className="space-y-6">
+      <CashSarBanner settings={settings} role="pengirim" compact />
       <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
         <div>
           <p className="text-xs text-slate-500">Portal Pengirim / Kurir</p>
@@ -70,6 +74,18 @@ export function SenderView({ user, orders, businessName }: SenderViewProps) {
             <div className="text-[11px] font-sans text-slate-500">Selesai / Terkirim</div>
             <div className="text-xl font-bold text-emerald-700">{sentOrDone.length}</div>
           </div>
+          <a
+            href={supportWaLink(
+              supportPhone,
+              `Halo Admin Hamra Exchange, saya ${user.name} (Pengirim / Kurir) ingin koordinasi tugas pengiriman.`
+            )}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 font-sans text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors whitespace-nowrap"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            WhatsApp Admin
+          </a>
           <button
             type="button"
             onClick={async () => {
@@ -102,6 +118,7 @@ export function SenderView({ user, orders, businessName }: SenderViewProps) {
                 order={o}
                 role="pengirim"
                 businessName={businessName}
+                supportPhone={supportPhone}
                 onOpenSenderProofUpload={(ord) => {
                   setProof(null);
                   setUploadOrder(ord);
@@ -126,6 +143,7 @@ export function SenderView({ user, orders, businessName }: SenderViewProps) {
                 order={o}
                 role="pengirim"
                 businessName={businessName}
+                supportPhone={supportPhone}
                 onViewProof={(ord) => setViewProofOrder(ord)}
               />
             ))}

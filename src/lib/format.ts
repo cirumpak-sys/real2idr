@@ -76,6 +76,80 @@ export function waLink(phone: string | undefined | null, message: string): strin
   return `https://wa.me/${p}?text=${encodeURIComponent(message)}`;
 }
 
+/**
+ * Opens wa.me to the support/Admin WhatsApp number when configured,
+ * or falls back to the generic wa.me share composer so users can always send a message.
+ */
+export function supportWaLink(phone: string | undefined | null, message: string): string {
+  return waLink(phone, message) || `https://wa.me/?text=${encodeURIComponent(message)}`;
+}
+
+export function buildLoginInviteMessage(
+  name: string,
+  email: string,
+  roleLabel: string,
+  appUrl: string
+): string {
+  return [
+    'BISMILLAH',
+    `Halo ${name},`,
+    `Akun *${roleLabel}* Anda di *Hamra Exchange* telah didaftarkan.`,
+    `Email Google: ${email}`,
+    '',
+    'Silakan masuk menggunakan email tersebut melalui tautan berikut:',
+    appUrl,
+    '',
+    'Jika mengalami kendala saat masuk, silakan balas pesan ini.',
+  ].join('\n');
+}
+
+export function buildUnregisteredWaMessage(email?: string): string {
+  return [
+    'Halo Admin / PIC / Agen Hamra Exchange,',
+    email
+      ? `Saya mencoba masuk dengan email Google *${email}*, tetapi belum terdaftar di sistem.`
+      : 'Saya ingin mendaftarkan akun email Google agar dapat masuk ke aplikasi Hamra Exchange.',
+    'Mohon bantuan untuk pendaftaran akun. Terima kasih.',
+  ].join('\n');
+}
+
+export function buildCashSarUpdateMessage(
+  balanceSar: number,
+  kurs: number,
+  updatedAtLabel: string,
+  businessName = 'Hamra Exchange'
+): string {
+  const idrEq = Math.round(Math.max(0, Number(balanceSar || 0)) * Math.max(0, Number(kurs || 0)));
+  return [
+    `UPDATE CASH SAR & RATE — *${businessName.toUpperCase()}*`,
+    '-------------',
+    `Saldo Cash SAR Tersedia: *${fmtSAR(balanceSar)}*`,
+    `Rate / Kurs Aktif: *${fmtIDR(kurs)} / 1 SAR*`,
+    balanceSar > 0 ? `Estimasi Setara IDR: ${fmtIDR(idrEq)}` : 'Status: Silakan konfirmasi ketersediaan stok',
+    `Diperbarui: ${updatedAtLabel}`,
+    '-------------',
+    'Untuk pemesanan atau konfirmasi, silakan balas pesan ini.',
+  ].join('\n');
+}
+
+export function buildAdminOrderNotification(o: OrderRecord): string {
+  const eqText = o.currency === 'SAR' ? fmtIDR(o.equivalentIdr) : fmtSAR(o.equivalentSar);
+  return [
+    'LAPORAN PESANAN (PIC / AGEN)',
+    `No. Order: ${o.id}`,
+    `TGL: ${o.date}`,
+    `Pembeli: ${o.customerName} (${o.buyerPhone})`,
+    `Nominal: ${fmtNum(o.nominal)} ${o.currency} (≈ ${eqText})`,
+    `Kurs: ${fmtNum(o.kurs)} / SAR`,
+    `Tujuan: ${o.tujuan || '-'}`,
+    `Status Transfer: ${o.statusTransfer}`,
+    `PIC / Agen: ${o.salesName}`,
+    `Keterangan: ${o.keterangan || '-'}`,
+    '-------------',
+    'Mohon ditinjau dan diproses oleh Admin.',
+  ].join('\n');
+}
+
 export function buildBuyerMessage(o: OrderRecord): string {
   const eqText = o.currency === 'SAR' ? fmtIDR(o.equivalentIdr) : fmtSAR(o.equivalentSar);
   const payText =
@@ -96,7 +170,7 @@ export function buildBuyerMessage(o: OrderRecord): string {
     `Ongkir: ${o.ongkir || '-'}`,
     `Status Transfer: ${o.statusTransfer}`,
     `Pembayaran: ${payText}`,
-    `Sales: ${o.salesName}`,
+    `PIC / Agen: ${o.salesName}`,
     `Keterangan: ${o.keterangan || '-'}`,
     '-------------',
   ].join('\n');
@@ -112,7 +186,7 @@ export function buildBuyerReply(o: OrderRecord): string {
     `Kurs: ${fmtNum(o.kurs)} / SAR`,
     `Tujuan: ${o.tujuan || '-'}`,
     `Status Transfer: ${o.statusTransfer}`,
-    `Sales: ${o.salesName}`,
+    `PIC / Agen: ${o.salesName}`,
     '-------------',
     'Saya konfirmasi detail pesanan di atas. Mohon segera diproses.',
   ].join('\n');
@@ -130,7 +204,7 @@ export function buildSenderMessage(o: OrderRecord): string {
     `Reservasi: ${o.reservasi || '-'}`,
     `Ongkir: ${o.ongkir || '-'}`,
     `Status Transfer: ${o.statusTransfer}`,
-    `Sales: ${o.salesName}`,
+    `PIC / Agen: ${o.salesName}`,
     `Keterangan: ${o.keterangan || '-'}`,
     '-------------',
     'Mohon unggah bukti penyerahan di aplikasi setelah pengiriman selesai.',

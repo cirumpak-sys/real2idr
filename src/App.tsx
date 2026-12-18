@@ -19,7 +19,7 @@ import {
   signOutUser,
   testConnection,
 } from './firebase';
-import { ensureUserProfile } from './lib/services';
+import { ensureUserProfile, fetchPublicContact } from './lib/services';
 import { toMillis } from './lib/format';
 import {
   ROLE_LABEL,
@@ -28,6 +28,7 @@ import {
   type CustomerRecord,
   type GlobalSettings,
   type OrderRecord,
+  type PublicContact,
   type StaffDirectoryEntry,
   type StaffInviteRecord,
   type TransactionRecord,
@@ -53,6 +54,8 @@ function AppShell() {
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [unregisteredEmail, setUnregisteredEmail] = useState<string | null>(null);
+  const [publicContact, setPublicContact] = useState<PublicContact | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
 
   const [orders, setOrders] = useState<OrderRecord[]>([]);
@@ -68,6 +71,9 @@ function AppShell() {
 
   useEffect(() => {
     void testConnection();
+    void fetchPublicContact().then((data) => {
+      if (data) setPublicContact(data);
+    });
   }, []);
 
   // Auth Readiness Gate
@@ -100,9 +106,22 @@ function AppShell() {
         const ensured = await ensureUserProfile(fbUser);
         setProfile(ensured);
         setAuthError(null);
+        setUnregisteredEmail(null);
       } catch (err) {
-        setAuthError(extractFriendlyError(err));
-        setProfile(null);
+        const raw = err instanceof Error ? err.message : String(err);
+        if (raw.startsWith('UNREGISTERED_EMAIL:')) {
+          const rejectedEmail = raw.slice('UNREGISTERED_EMAIL:'.length) || fbUser.email || '';
+          setUnregisteredEmail(rejectedEmail);
+          setAuthError(
+            `Email ${rejectedEmail} belum terdaftar di sistem. Silakan hubungi Admin atau PIC / Agen untuk pendaftaran akun.`
+          );
+          setProfile(null);
+          await signOutUser();
+        } else {
+          setUnregisteredEmail(null);
+          setAuthError(extractFriendlyError(err));
+          setProfile(null);
+        }
       } finally {
         setAuthReady(true);
       }
@@ -223,6 +242,16 @@ function AppShell() {
           query(collection(db, 'customers'), limit(250)),
           (snap) => setCustomers(sortByCreatedDesc(snap.docs.map((d) => d.data() as CustomerRecord))),
           onSnapError('customers')
+        ),
+        onSnapshot(
+          query(
+            collection(db, 'staffInvites'),
+            where('role', '==', 'pembeli'),
+            where('invitedBy', '==', uid),
+            limit(100)
+          ),
+          (snap) => setStaffInvites(sortByCreatedDesc(snap.docs.map((d) => d.data() as StaffInviteRecord))),
+          onSnapError('staffInvites')
         )
       );
     } else if (role === 'pengirim') {
@@ -266,11 +295,12 @@ function AppShell() {
     return customers.find((c) => c.linkedUid === profile.uid) || null;
   }, [profile, customers]);
 
-  const handleLogin = async () => {
+  const handleLogin = async (emailHint?: string) => {
     setAuthLoading(true);
     setAuthError(null);
+    setUnregisteredEmail(null);
     try {
-      await signInWithGoogle();
+      await signInWithGoogle(emailHint);
     } catch (err) {
       setAuthError(extractFriendlyError(err));
     } finally {
@@ -297,7 +327,15 @@ function AppShell() {
   }
 
   if (!profile) {
-    return <LoginView loading={authLoading} error={authError} onLogin={handleLogin} />;
+    return (
+      <LoginView
+        loading={authLoading}
+        error={authError}
+        unregisteredEmail={unregisteredEmail}
+        supportPhone={publicContact?.supportPhone}
+        onLogin={handleLogin}
+      />
+    );
   }
 
   if (!profile.active) {
@@ -375,7 +413,13 @@ function AppShell() {
         )}
 
         {profile.role === 'sales' && (
-          <SalesView user={profile} orders={orders} customers={customers} settings={settings} />
+          <SalesView
+            user={profile}
+            orders={orders}
+            customers={customers}
+            buyerInvites={staffInvites}
+            settings={settings}
+          />
         )}
 
         {profile.role === 'pembeli' && (
@@ -385,13 +429,21 @@ function AppShell() {
             banks={banks}
             orders={orders}
             transactions={transactions}
+            settings={settings}
             businessName={settings?.businessName}
+            supportPhone={settings?.supportPhone}
             onProfileUpdated={(name, phone) => setProfile((prev) => (prev ? { ...prev, name, phone } : prev))}
           />
         )}
 
         {profile.role === 'pengirim' && (
-          <SenderView user={profile} orders={orders} businessName={settings?.businessName} />
+          <SenderView
+            user={profile}
+            orders={orders}
+            settings={settings}
+            businessName={settings?.businessName}
+            supportPhone={settings?.supportPhone}
+          />
         )}
       </main>
     </div>

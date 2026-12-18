@@ -46,13 +46,14 @@
     },
     "StaffInvite": {
       "title": "StaffInvite",
-      "description": "Pre-registered Google email invitation for sales or sender role assigned by an admin.",
+      "description": "Pre-registered Google email allowlist invitation for PIC/Agen (sales), sender (pengirim), or buyer (pembeli).",
       "type": "object",
       "properties": {
         "email": { "type": "string", "minLength": 5, "maxLength": 200, "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$" },
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
         "phone": { "type": "string", "maxLength": 20, "pattern": "^[0-9]*$" },
-        "role": { "type": "string", "enum": ["sales", "pengirim"] },
+        "role": { "type": "string", "enum": ["sales", "pengirim", "pembeli"] },
+        "customerId": { "type": "string", "maxLength": 20 },
         "active": { "type": "boolean" },
         "invitedBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -68,6 +69,7 @@
         "id": { "type": "string", "minLength": 8, "maxLength": 18, "pattern": "^[0-9]+$" },
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
         "phone": { "type": "string", "minLength": 8, "maxLength": 18, "pattern": "^[0-9]+$" },
+        "email": { "type": "string", "maxLength": 200 },
         "linkedUid": { "type": "string", "maxLength": 128 },
         "assignedSalesId": { "type": "string", "maxLength": 128 },
         "assignedSalesName": { "type": "string", "maxLength": 100 },
@@ -102,16 +104,32 @@
     },
     "GlobalSettings": {
       "title": "GlobalSettings",
-      "description": "Global system configuration for commission rate and default exchange rate.",
+      "description": "Global system configuration for optional PIC/Agen commission, default exchange rate, and admin WhatsApp contact.",
       "type": "object",
       "properties": {
+        "commissionEnabled": { "type": "boolean" },
         "commissionRate": { "type": "number" },
         "defaultKurs": { "type": "number" },
         "businessName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "supportPhone": { "type": "string", "maxLength": 20, "pattern": "^[0-9]*$" },
+        "cashSarBalance": { "type": "number", "minimum": 0, "maximum": 500000000 },
+        "cashSarUpdatedAt": { "type": "string", "format": "date-time" },
+        "cashSarUpdatedBy": { "type": "string", "maxLength": 128 },
         "updatedBy": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["commissionRate", "defaultKurs", "businessName", "updatedBy", "updatedAt"]
+    },
+    "PublicContact": {
+      "title": "PublicContact",
+      "description": "Public business contact details displayed on the login page for unregistered visitors to contact Admin.",
+      "type": "object",
+      "properties": {
+        "businessName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "supportPhone": { "type": "string", "maxLength": 20, "pattern": "^[0-9]*$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessName", "supportPhone", "updatedAt"]
     },
     "Order": {
       "title": "Order",
@@ -235,6 +253,7 @@
     "/customers/{customerId}": { "schema": { "$ref": "Customer" }, "description": "Auto-registered buyer CRM keyed by normalized phone." },
     "/banks/{bankId}": { "schema": { "$ref": "BankAccount" }, "description": "Multi-bank receiving accounts for deposits." },
     "/settings/{settingId}": { "schema": { "$ref": "GlobalSettings" }, "description": "Global application settings (document id: global)." },
+    "/publicConfig/{docId}": { "schema": { "$ref": "PublicContact" }, "description": "Public business contact config (document id: contact)." },
     "/orders/{orderId}": { "schema": { "$ref": "Order" }, "description": "IDR to SAR exchange orders." },
     "/transactions/{txId}": { "schema": { "$ref": "Transaction" }, "description": "Immutable financial transaction ledger." },
     "/proofs/{proofId}": { "schema": { "$ref": "ProofImage" }, "description": "Isolated proof image storage." },

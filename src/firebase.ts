@@ -89,8 +89,15 @@ export function extractFriendlyError(err: unknown): string {
   return raw || 'Terjadi kesalahan. Silakan coba kembali.';
 }
 
-export async function signInWithGoogle() {
-  return signInWithPopup(auth, googleProvider);
+export async function signInWithGoogle(loginHint?: string) {
+  const cleanHint = (loginHint || '').trim().toLowerCase();
+  const provider = new GoogleAuthProvider();
+  const params: Record<string, string> = { prompt: 'select_account' };
+  if (cleanHint && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanHint)) {
+    params.login_hint = cleanHint;
+  }
+  provider.setCustomParameters(params);
+  return signInWithPopup(auth, provider);
 }
 
 export async function signOutUser() {

@@ -96,6 +96,13 @@ service cloud.firestore {
         email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
     }
 
+    function hasActiveInvite(email) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/staffInvites/$(email.lower())) &&
+        get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.active == true &&
+        get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.role in ['sales', 'pengirim', 'pembeli'];
+    }
+
     function hasActiveStaffInvite(email) {
       return isVerifiedUser() &&
         exists(/databases/$(database)/documents/staffInvites/$(email.lower())) &&
@@ -103,18 +110,24 @@ service cloud.firestore {
         get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.role in ['sales', 'pengirim'];
     }
 
-    function invitedStaffRole(email) {
+    function invitedRole(email) {
       return get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.role;
+    }
+
+    function invitedCustomerId(email) {
+      let data = get(/databases/$(database)/documents/staffInvites/$(email.lower())).data;
+      return ('customerId' in data) ? data.customerId : null;
     }
 
     function isValidStaffInvite(data, inviteEmail) {
       return data.keys().hasAll(['email', 'name', 'phone', 'role', 'active', 'invitedBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['email', 'name', 'phone', 'role', 'active', 'invitedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'name', 'phone', 'role', 'customerId', 'active', 'invitedBy', 'createdAt', 'updatedAt']) &&
         data.email == inviteEmail &&
         isValidEmailDocId(data.email) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
         data.phone is string && data.phone.size() <= 20 && data.phone.matches('^[0-9]*$') &&
-        data.role in ['sales', 'pengirim'] &&
+        data.role in ['sales', 'pengirim', 'pembeli'] &&
+        (!('customerId' in data) || data.customerId == null || isValidPhone(data.customerId)) &&
         data.active is bool &&
         data.invitedBy is string && data.invitedBy.size() >= 1 && data.invitedBy.size() <= 128 &&
         data.createdAt is timestamp &&
@@ -134,11 +147,12 @@ service cloud.firestore {
 
     function isValidCustomer(data, customerId) {
       return data.keys().hasAll(['id', 'name', 'phone', 'balanceIdr', 'totalOrders', 'totalVolumeIdr', 'autoRegistered', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'name', 'phone', 'linkedUid', 'assignedSalesId', 'assignedSalesName', 'balanceIdr', 'totalOrders', 'totalVolumeIdr', 'firstOrderId', 'autoRegistered', 'notes', 'active', 'createdBy', 'lastOrderAt', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'phone', 'email', 'linkedUid', 'assignedSalesId', 'assignedSalesName', 'balanceIdr', 'totalOrders', 'totalVolumeIdr', 'firstOrderId', 'autoRegistered', 'notes', 'active', 'createdBy', 'lastOrderAt', 'createdAt', 'updatedAt']) &&
         data.id == customerId &&
         isValidPhone(data.id) &&
         data.phone == customerId &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 200)) &&
         (!('linkedUid' in data) || data.linkedUid == null || (data.linkedUid is string && data.linkedUid.size() <= 128)) &&
         (!('assignedSalesId' in data) || data.assignedSalesId == null || (data.assignedSalesId is string && data.assignedSalesId.size() <= 128)) &&
         (!('assignedSalesName' in data) || data.assignedSalesName == null || (data.assignedSalesName is string && data.assignedSalesName.size() <= 100)) &&
@@ -169,11 +183,24 @@ service cloud.firestore {
 
     function isValidSettings(data) {
       return data.keys().hasAll(['commissionRate', 'defaultKurs', 'businessName', 'updatedBy', 'updatedAt']) &&
-        data.keys().hasOnly(['commissionRate', 'defaultKurs', 'businessName', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['commissionEnabled', 'commissionRate', 'defaultKurs', 'businessName', 'supportPhone', 'cashSarBalance', 'cashSarUpdatedAt', 'cashSarUpdatedBy', 'updatedBy', 'updatedAt']) &&
+        (!('commissionEnabled' in data) || data.commissionEnabled is bool) &&
         data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 25 &&
         data.defaultKurs is number && data.defaultKurs >= 100 && data.defaultKurs <= 100000 &&
         data.businessName is string && data.businessName.size() >= 2 && data.businessName.size() <= 100 &&
+        (!('supportPhone' in data) || (data.supportPhone is string && data.supportPhone.size() <= 20 && data.supportPhone.matches('^[0-9]*$'))) &&
+        (!('cashSarBalance' in data) || (data.cashSarBalance is number && data.cashSarBalance >= 0 && data.cashSarBalance <= 500000000)) &&
+        (!('cashSarUpdatedAt' in data) || data.cashSarUpdatedAt == null || data.cashSarUpdatedAt is timestamp) &&
+        (!('cashSarUpdatedBy' in data) || data.cashSarUpdatedBy == null || (data.cashSarUpdatedBy is string && data.cashSarUpdatedBy.size() <= 128)) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicContact(data) {
+      return data.keys().hasAll(['businessName', 'supportPhone', 'updatedAt']) &&
+        data.keys().hasOnly(['businessName', 'supportPhone', 'updatedAt']) &&
+        data.businessName is string && data.businessName.size() >= 2 && data.businessName.size() <= 100 &&
+        data.supportPhone is string && data.supportPhone.size() <= 20 && data.supportPhone.matches('^[0-9]*$') &&
         data.updatedAt is timestamp;
     }
 
@@ -322,10 +349,14 @@ service cloud.firestore {
           (request.auth.uid == uid && incoming().email == request.auth.token.email && (
             (isBootstrapAdminEmail() && incoming().role == 'admin' && incoming().active == true) ||
             (hasActiveStaffInvite(request.auth.token.email) &&
-              incoming().role == invitedStaffRole(request.auth.token.email) &&
+              incoming().role == invitedRole(request.auth.token.email) &&
               (!('customerId' in incoming()) || incoming().customerId == null) &&
               incoming().active == true) ||
-            (incoming().role == 'pembeli' && (!('customerId' in incoming()) || incoming().customerId == null) && incoming().active == true)
+            (hasActiveInvite(request.auth.token.email) &&
+              invitedRole(request.auth.token.email) == 'pembeli' &&
+              incoming().role == 'pembeli' &&
+              (!('customerId' in incoming()) || incoming().customerId == null || incoming().customerId == invitedCustomerId(request.auth.token.email)) &&
+              incoming().active == true)
           )) ||
           isAdmin()
         );
@@ -343,9 +374,18 @@ service cloud.firestore {
             existing().role == 'pembeli' &&
             existing().active == true &&
             hasActiveStaffInvite(request.auth.token.email) &&
-            incoming().role == invitedStaffRole(request.auth.token.email) &&
+            incoming().role == invitedRole(request.auth.token.email) &&
             incoming().active == true &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'phone', 'name', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'phone', 'name', 'updatedAt'])) ||
+          (request.auth.uid == uid &&
+            existing().role == 'pembeli' &&
+            existing().active == true &&
+            (!('customerId' in existing()) || existing().customerId == null) &&
+            hasActiveInvite(request.auth.token.email) &&
+            invitedRole(request.auth.token.email) == 'pembeli' &&
+            invitedCustomerId(request.auth.token.email) != null &&
+            incoming().customerId == invitedCustomerId(request.auth.token.email) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['customerId', 'phone', 'updatedAt']))
         );
       allow delete: if false;
     }
@@ -373,7 +413,7 @@ service cloud.firestore {
           (isBootstrapAdminEmail() && uid == request.auth.uid && incoming().role == 'admin') ||
           (uid == request.auth.uid &&
             hasActiveStaffInvite(request.auth.token.email) &&
-            incoming().role == invitedStaffRole(request.auth.token.email) &&
+            incoming().role == invitedRole(request.auth.token.email) &&
             incoming().active == true)
         );
       allow update: if isValidId(uid) && isAdmin() && isValidStaffDirectory(incoming(), uid) &&
@@ -381,26 +421,47 @@ service cloud.firestore {
       allow delete: if isValidId(uid) && isAdmin();
     }
 
-    // Admin-managed staff pre-registration invites (sales & pengirim only — never admin)
+    // Email allowlist & invitations (Admin: sales/pengirim/pembeli; PIC/Agen: pembeli only)
     match /staffInvites/{inviteEmail} {
       allow get: if isValidEmailDocId(inviteEmail) && isVerifiedUser() && (
-        isAdmin() || inviteEmail == request.auth.token.email.lower()
+        isAdmin() ||
+        inviteEmail == request.auth.token.email.lower() ||
+        (isSales() && resource.data.role == 'pembeli' && resource.data.invitedBy == request.auth.uid)
       );
-      allow list: if isAdmin();
-      allow create: if isValidEmailDocId(inviteEmail) && isAdmin() && isValidStaffInvite(incoming(), inviteEmail) &&
+      allow list: if isAdmin() || (isSales() && resource.data.role == 'pembeli' && resource.data.invitedBy == request.auth.uid);
+      allow create: if isValidEmailDocId(inviteEmail) && isVerifiedUser() && isValidStaffInvite(incoming(), inviteEmail) &&
         incoming().invitedBy == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidEmailDocId(inviteEmail) && isAdmin() && isValidStaffInvite(incoming(), inviteEmail) &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (isSales() && incoming().role == 'pembeli' && incoming().active == true)
+        );
+      allow update: if isValidEmailDocId(inviteEmail) && isVerifiedUser() && isValidStaffInvite(incoming(), inviteEmail) &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time;
-      allow delete: if isValidEmailDocId(inviteEmail) && isAdmin();
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (isSales() &&
+            existing().role == 'pembeli' &&
+            existing().invitedBy == request.auth.uid &&
+            incoming().role == 'pembeli' &&
+            incoming().invitedBy == request.auth.uid)
+        );
+      allow delete: if isValidEmailDocId(inviteEmail) && isVerifiedUser() && (
+        isAdmin() ||
+        (isSales() && existing().role == 'pembeli' && existing().invitedBy == request.auth.uid)
+      );
     }
 
-    // Customers CRM (auto-registered on first purchase by Admin or Sales)
+    // Customers CRM (auto-registered on first purchase or manually added by Admin / PIC / Agen)
     match /customers/{customerId} {
       allow get: if isValidId(customerId) && isVerifiedUser() && (
-        isAdmin() || isSales() || existing().linkedUid == request.auth.uid
+        isAdmin() ||
+        isSales() ||
+        existing().linkedUid == request.auth.uid ||
+        (hasActiveInvite(request.auth.token.email) &&
+          invitedRole(request.auth.token.email) == 'pembeli' &&
+          invitedCustomerId(request.auth.token.email) == customerId &&
+          (!('linkedUid' in existing()) || existing().linkedUid == null))
       );
       allow list: if isAdmin() || isSales() || (isVerifiedUser() && resource.data.linkedUid == request.auth.uid);
       allow create: if isValidId(customerId) && isVerifiedUser() && isValidCustomer(incoming(), customerId) &&
@@ -411,9 +472,10 @@ service cloud.firestore {
             incoming().createdBy == request.auth.uid &&
             incoming().balanceIdr == 0 &&
             (!('linkedUid' in incoming()) || incoming().linkedUid == null) &&
-            incoming().assignedSalesId == request.auth.uid &&
-            incoming().autoRegistered == true &&
-            incoming().totalOrders == 1)
+            incoming().assignedSalesId == request.auth.uid && (
+              (incoming().autoRegistered == true && incoming().totalOrders == 1) ||
+              (incoming().autoRegistered == false && incoming().totalOrders == 0 && incoming().totalVolumeIdr == 0)
+            ))
         );
       allow update: if isValidId(customerId) && isVerifiedUser() && isValidCustomer(incoming(), customerId) &&
         incoming().updatedAt == request.time &&
@@ -426,7 +488,16 @@ service cloud.firestore {
             incoming().balanceIdr == existing().balanceIdr &&
             incoming().totalOrders == existing().totalOrders + 1 &&
             incoming().totalVolumeIdr >= existing().totalVolumeIdr &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'totalOrders', 'totalVolumeIdr', 'lastOrderAt', 'updatedAt', 'notes']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'totalOrders', 'totalVolumeIdr', 'lastOrderAt', 'updatedAt', 'notes'])) ||
+          (isSales() &&
+            incoming().balanceIdr == existing().balanceIdr &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['email', 'notes', 'updatedAt'])) ||
+          (hasActiveInvite(request.auth.token.email) &&
+            invitedRole(request.auth.token.email) == 'pembeli' &&
+            invitedCustomerId(request.auth.token.email) == customerId &&
+            (!('linkedUid' in existing()) || existing().linkedUid == null) &&
+            incoming().linkedUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['linkedUid', 'updatedAt']))
         );
       allow delete: if false;
     }
@@ -451,6 +522,16 @@ service cloud.firestore {
       allow create, update: if isValidId(settingId) && settingId == 'global' && isAdmin() &&
         isValidSettings(incoming()) &&
         incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Public non-PII business contact for login page WhatsApp help link
+    match /publicConfig/{docId} {
+      allow get: if isValidId(docId) && docId == 'contact';
+      allow list: if false;
+      allow create, update: if isValidId(docId) && docId == 'contact' && isAdmin() &&
+        isValidPublicContact(incoming()) &&
         incoming().updatedAt == request.time;
       allow delete: if false;
     }

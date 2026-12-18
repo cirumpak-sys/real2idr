@@ -30,6 +30,7 @@ export const LIMITS = {
   MAX_AMOUNT_IDR: 50_000_000_000,
   MIN_KURS: 100,
   MAX_KURS: 100_000,
+  MAX_CASH_SAR: 500_000_000,
   MAX_COMMISSION: 25,
 } as const;
 
@@ -64,7 +65,7 @@ export const TX_TYPE_META: Record<TxType, { label: string; badgeClass: string }>
 
 export const ROLE_LABEL: Record<UserRole, string> = {
   admin: 'Admin',
-  sales: 'Sales',
+  sales: 'PIC / Agen',
   pembeli: 'Pembeli',
   pengirim: 'Pengirim',
 };
@@ -97,7 +98,8 @@ export interface StaffInviteRecord {
   email: string;
   name: string;
   phone: string;
-  role: 'sales' | 'pengirim';
+  role: 'sales' | 'pengirim' | 'pembeli';
+  customerId?: string | null;
   active: boolean;
   invitedBy: string;
   createdAt?: Timestamp | null;
@@ -108,6 +110,7 @@ export interface CustomerRecord {
   id: string;
   name: string;
   phone: string;
+  email?: string | null;
   linkedUid?: string | null;
   assignedSalesId?: string | null;
   assignedSalesName?: string | null;
@@ -142,10 +145,21 @@ export interface BankSnapshot {
 }
 
 export interface GlobalSettings {
+  commissionEnabled?: boolean;
   commissionRate: number;
   defaultKurs: number;
   businessName: string;
+  supportPhone?: string;
+  cashSarBalance?: number;
+  cashSarUpdatedAt?: Timestamp | null;
+  cashSarUpdatedBy?: string | null;
   updatedBy: string;
+  updatedAt?: Timestamp | null;
+}
+
+export interface PublicContact {
+  businessName: string;
+  supportPhone: string;
   updatedAt?: Timestamp | null;
 }
 

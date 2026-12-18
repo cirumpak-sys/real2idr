@@ -196,7 +196,7 @@ function drawSummaryBoxes(
 
 /**
  * 1. Single Order PDF:
- *    - 'nota' for Pembeli / Sales / Admin
+ *    - 'nota' for Pembeli / PIC / Agen / Admin
  *    - 'surat_jalan' for Pengirim / Admin
  */
 export async function exportOrderPdf(
@@ -230,7 +230,7 @@ export async function exportOrderPdf(
     ['Tujuan Pengiriman', order.tujuan || '-'],
     ['Reservasi', order.reservasi || '-'],
     ['Ongkir', order.ongkir || '-'],
-    ['Sales Penanggung Jawab', `${order.salesName}${order.salesPhone ? ` (${order.salesPhone})` : ''}`],
+    ['PIC / Agen Penanggung Jawab', `${order.salesName}${order.salesPhone ? ` (${order.salesPhone})` : ''}`],
     ['Pengirim / Kurir', order.senderName ? `${order.senderName}${order.senderPhone ? ` (${order.senderPhone})` : ''}` : 'Belum ditugaskan'],
     ['Bukti Penyerahan', order.hasSenderProof ? 'Sudah diunggah di sistem' : 'Belum diunggah'],
     ['Keterangan Tambahan', order.keterangan || '-'],
@@ -260,7 +260,7 @@ export async function exportOrderPdf(
   // Signature area
   const sigLabels = isDelivery
     ? ['Admin / Penugas', 'Pengirim / Kurir', 'Penerima']
-    : ['Hormat Kami (Admin)', 'Sales', 'Pembeli'];
+    : ['Hormat Kami (Admin)', 'PIC / Agen', 'Pembeli'];
   const pageW = doc.internal.pageSize.getWidth();
   const colW = (pageW - 28) / 3;
 
@@ -432,31 +432,35 @@ export async function exportBuyerStatementPdf(
 }
 
 /**
- * 4. Sales Orders & Commission Report PDF (Sales)
+ * 4. PIC / Agen Orders (& optional Commission) Report PDF
  */
 export async function exportSalesReportPdf(
   salesUser: UserProfile,
   orders: OrderRecord[],
   commissionRate: number,
-  businessName = 'Hamra Exchange'
+  businessName = 'Hamra Exchange',
+  commissionEnabled = false
 ): Promise<void> {
   const completed = orders.filter((o) => o.status === 'completed');
   const volIdr = completed.reduce((s, o) => s + Number(o.equivalentIdr || 0), 0);
   const commIdr = Math.round((volIdr * commissionRate) / 100);
 
-  const { doc, startY } = await createBrandedDoc(
-    'LAPORAN PESANAN & KOMISI SALES',
-    `Sales: ${salesUser.name} (${salesUser.email})  |  Tarif Komisi: ${commissionRate}%`,
-    businessName,
-    'landscape'
-  );
+  const title = commissionEnabled ? 'LAPORAN PESANAN & KOMISI PIC / AGEN' : 'LAPORAN PESANAN PIC / AGEN';
+  const subtitle = commissionEnabled
+    ? `PIC / Agen: ${salesUser.name} (${salesUser.email})  |  Tarif Komisi: ${commissionRate}%`
+    : `PIC / Agen: ${salesUser.name} (${salesUser.email})`;
 
-  const y = drawSummaryBoxes(doc, startY, [
+  const { doc, startY } = await createBrandedDoc(title, subtitle, businessName, 'landscape');
+
+  const summaryItems: { label: string; value: string; accent?: [number, number, number] }[] = [
     { label: 'Total Pesanan', value: String(orders.length) },
     { label: 'Pesanan Selesai', value: String(completed.length), accent: EMERALD },
     { label: 'Volume Selesai', value: fmtIDR(volIdr) },
-    { label: `Komisi (${commissionRate}%)`, value: fmtIDR(commIdr), accent: GOLD },
-  ]);
+  ];
+  if (commissionEnabled) {
+    summaryItems.push({ label: `Komisi (${commissionRate}%)`, value: fmtIDR(commIdr), accent: GOLD });
+  }
+  const y = drawSummaryBoxes(doc, startY, summaryItems);
 
   autoTable(doc, {
     startY: y,
@@ -481,7 +485,7 @@ export async function exportSalesReportPdf(
   });
 
   addFooters(doc, businessName);
-  doc.save(`Laporan_Sales_${safeFilename(salesUser.name)}.pdf`);
+  doc.save(`Laporan_PIC_Agen_${safeFilename(salesUser.name)}.pdf`);
 }
 
 /**
@@ -562,7 +566,7 @@ export async function exportOrdersReportPdf(
 
   autoTable(doc, {
     startY: y,
-    head: [['No. Order', 'Tanggal', 'Pembeli', 'Nominal', 'Setara IDR', 'Sales', 'Pengirim', 'Status', 'Pembayaran']],
+    head: [['No. Order', 'Tanggal', 'Pembeli', 'Nominal', 'Setara IDR', 'PIC / Agen', 'Pengirim', 'Status', 'Pembayaran']],
     body: orders.length
       ? orders.map((o) => [
           o.id,
@@ -611,12 +615,12 @@ export async function exportCustomersReportPdf(
 
   autoTable(doc, {
     startY: y,
-    head: [['Nama Pembeli', 'WhatsApp', 'Registrasi', 'Sales', 'Order', 'Total Volume', 'Saldo Aktif']],
+    head: [['Nama Pembeli', 'WhatsApp', 'Registrasi', 'PIC / Agen', 'Order', 'Total Volume', 'Saldo Aktif']],
     body: customers.length
       ? customers.map((c) => [
           c.name,
           c.phone,
-          c.autoRegistered ? 'Otomatis Order 1' : 'Manual Admin',
+          c.autoRegistered ? 'Otomatis Order 1' : 'Input Manual',
           c.assignedSalesName || '-',
           String(c.totalOrders),
           fmtIDR(c.totalVolumeIdr),
@@ -687,7 +691,7 @@ export async function exportTransactionsReportPdf(
 }
 
 /**
- * 9. Admin: Sales Performance & Commission Report PDF
+ * 9. Admin: PIC / Agen Performance (& optional Commission) Report PDF
  */
 export interface SalesSummaryRow {
   name: string;
@@ -704,40 +708,55 @@ export interface SalesSummaryRow {
 export async function exportSalesCommissionReportPdf(
   rows: SalesSummaryRow[],
   commissionRate: number,
-  businessName = 'Hamra Exchange'
+  businessName = 'Hamra Exchange',
+  commissionEnabled = false
 ): Promise<void> {
   const totalVol = rows.reduce((s, r) => s + r.volumeIdr, 0);
   const totalComm = rows.reduce((s, r) => s + r.commissionIdr, 0);
 
-  const { doc, startY } = await createBrandedDoc(
-    'LAPORAN PERFORMA & KOMISI SALES',
-    `Tarif komisi aktif: ${commissionRate}% dari volume pesanan selesai`,
-    businessName,
-    'landscape'
-  );
+  const title = commissionEnabled ? 'LAPORAN PERFORMA & KOMISI PIC / AGEN' : 'LAPORAN PERFORMA PIC / AGEN';
+  const subtitle = commissionEnabled
+    ? `Tarif komisi aktif: ${commissionRate}% dari volume pesanan selesai`
+    : 'Ringkasan aktivitas dan volume pesanan selesai per PIC / Agen';
 
-  const y = drawSummaryBoxes(doc, startY, [
-    { label: 'Total Sales', value: String(rows.length) },
+  const { doc, startY } = await createBrandedDoc(title, subtitle, businessName, 'landscape');
+
+  const summaryItems: { label: string; value: string; accent?: [number, number, number] }[] = [
+    { label: 'Total PIC / Agen', value: String(rows.length) },
     { label: 'Total Volume Selesai', value: fmtIDR(totalVol), accent: EMERALD },
-    { label: 'Total Komisi', value: fmtIDR(totalComm), accent: GOLD },
-  ]);
+  ];
+  if (commissionEnabled) {
+    summaryItems.push({ label: 'Total Komisi', value: fmtIDR(totalComm), accent: GOLD });
+  }
+  const y = drawSummaryBoxes(doc, startY, summaryItems);
+
+  const headRow = commissionEnabled
+    ? ['PIC / Agen', 'Peran', 'Total', 'Pending', 'Diproses', 'Terkirim', 'Selesai', 'Volume Selesai', 'Komisi']
+    : ['PIC / Agen', 'Peran', 'Total', 'Pending', 'Diproses', 'Terkirim', 'Selesai', 'Volume Selesai'];
 
   autoTable(doc, {
     startY: y,
-    head: [['Sales', 'Peran', 'Total', 'Pending', 'Diproses', 'Terkirim', 'Selesai', 'Volume Selesai', 'Komisi']],
+    head: [headRow],
     body: rows.length
-      ? rows.map((r) => [
-          r.name,
-          r.roleLabel,
-          String(r.total),
-          String(r.pending),
-          String(r.processing),
-          String(r.sent),
-          String(r.completed),
-          fmtIDR(r.volumeIdr),
-          fmtIDR(r.commissionIdr),
-        ])
-      : [['Belum ada data sales', '-', '-', '-', '-', '-', '-', '-', '-']],
+      ? rows.map((r) => {
+          const base = [
+            r.name,
+            r.roleLabel,
+            String(r.total),
+            String(r.pending),
+            String(r.processing),
+            String(r.sent),
+            String(r.completed),
+            fmtIDR(r.volumeIdr),
+          ];
+          if (commissionEnabled) base.push(fmtIDR(r.commissionIdr));
+          return base;
+        })
+      : [
+          commissionEnabled
+            ? ['Belum ada data PIC / Agen', '-', '-', '-', '-', '-', '-', '-', '-']
+            : ['Belum ada data PIC / Agen', '-', '-', '-', '-', '-', '-', '-'],
+        ],
     theme: 'striped',
     margin: { left: 14, right: 14 },
     headStyles: { fillColor: SLATE_900, fontSize: 8 },
@@ -745,7 +764,9 @@ export async function exportSalesCommissionReportPdf(
   });
 
   addFooters(doc, businessName);
-  doc.save(`Laporan_Komisi_Sales_${new Date().toISOString().slice(0, 10)}.pdf`);
+  doc.save(
+    `${commissionEnabled ? 'Laporan_Komisi_PIC_Agen' : 'Laporan_Performa_PIC_Agen'}_${new Date().toISOString().slice(0, 10)}.pdf`
+  );
 }
 
 /**

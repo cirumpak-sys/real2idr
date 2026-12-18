@@ -27,6 +27,7 @@ import {
   type OrderRecord,
   type OrderStatus,
   type ProofRecord,
+  type PublicContact,
   type StaffDirectoryEntry,
   type StaffInviteRecord,
   type TransactionRecord,
@@ -85,10 +86,20 @@ async function fetchActiveInviteForEmail(email: string): Promise<StaffInviteReco
     const inviteSnap = await getDoc(doc(db, 'staffInvites', emailLower));
     if (!inviteSnap.exists()) return null;
     const data = inviteSnap.data() as StaffInviteRecord;
-    if (data.active && (data.role === 'sales' || data.role === 'pengirim')) {
+    if (data.active && (data.role === 'sales' || data.role === 'pengirim' || data.role === 'pembeli')) {
       return data;
     }
     return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchPublicContact(): Promise<PublicContact | null> {
+  try {
+    const snap = await getDoc(doc(db, 'publicConfig', 'contact'));
+    if (!snap.exists()) return null;
+    return snap.data() as PublicContact;
   } catch {
     return null;
   }
@@ -100,9 +111,15 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
   const emailLower = emailRaw.toLowerCase();
   const isBootstrap = authUser.emailVerified && emailRaw === BOOTSTRAP_ADMIN_EMAIL;
 
+  let snap;
   try {
-    const snap = await getDoc(userRef);
-    if (snap.exists()) {
+    snap = await getDoc(userRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `users/${authUser.uid}`);
+  }
+
+  if (snap.exists()) {
+    try {
       let existing = snap.data() as UserProfile;
       // Ensure bootstrap admin always has admin marker & staff directory entry
       if (isBootstrap && existing.role === 'admin') {
@@ -129,9 +146,8 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
           });
         }
       } else if (authUser.emailVerified && existing.role === 'pembeli' && existing.active) {
-        // If Admin pre-registered this email as sales or pengirim after the user signed in earlier, auto-promote
         const invite = await fetchActiveInviteForEmail(emailLower);
-        if (invite) {
+        if (invite && (invite.role === 'sales' || invite.role === 'pengirim')) {
           const nextName = clip(invite.name || existing.name, LIMITS.NAME_MAX);
           const nextPhone = invite.phone || existing.phone || '';
           const batch = writeBatch(db);
@@ -156,22 +172,65 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
             existing,
             'auth',
             'Aktivasi Staf Otomatis',
-            `${existing.name} (${existing.email}) otomatis diaktifkan sebagai ${invite.role}.`,
+            `${existing.name} (${existing.email}) otomatis diaktifkan sebagai ${invite.role === 'sales' ? 'PIC / Agen' : 'Pengirim'}.`,
             existing.uid
           );
+        } else if (invite && invite.role === 'pembeli' && invite.customerId && !existing.customerId) {
+          try {
+            const custRef = doc(db, 'customers', invite.customerId);
+            const custSnap = await getDoc(custRef);
+            if (custSnap.exists() && !(custSnap.data() as CustomerRecord).linkedUid) {
+              const batch = writeBatch(db);
+              batch.update(userRef, {
+                customerId: invite.customerId,
+                phone: invite.phone || existing.phone || invite.customerId,
+                updatedAt: serverTimestamp(),
+              });
+              batch.update(custRef, {
+                linkedUid: authUser.uid,
+                updatedAt: serverTimestamp(),
+              });
+              await batch.commit();
+              const refreshed = await getDoc(userRef);
+              existing = refreshed.data() as UserProfile;
+            }
+          } catch {
+            // Non-blocking: Admin can link manually if customer was already linked elsewhere
+          }
         }
       }
       return existing;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${authUser.uid}`);
     }
+  }
 
-    const invite = !isBootstrap && authUser.emailVerified ? await fetchActiveInviteForEmail(emailLower) : null;
+  // Closed invite-only login: reject unregistered emails cleanly before creating any profile doc
+  const invite = !isBootstrap && authUser.emailVerified ? await fetchActiveInviteForEmail(emailLower) : null;
+  if (!isBootstrap && !invite) {
+    throw new Error(`UNREGISTERED_EMAIL:${emailLower || emailRaw}`);
+  }
+
+  try {
     const displayName = clip(
       invite?.name || authUser.displayName || emailRaw.split('@')[0] || 'Pengguna Baru',
       LIMITS.NAME_MAX
     );
     const photoURL = authUser.photoURL ? clip(authUser.photoURL, 500) : null;
-    const role: UserRole = isBootstrap ? 'admin' : invite ? invite.role : 'pembeli';
+    const role: UserRole = isBootstrap ? 'admin' : invite!.role;
     const phone = invite?.phone ? normalizePhone(invite.phone) : '';
+
+    let linkedCustomerId: string | null = null;
+    if (invite && invite.role === 'pembeli' && invite.customerId) {
+      try {
+        const custSnap = await getDoc(doc(db, 'customers', invite.customerId));
+        if (custSnap.exists() && !(custSnap.data() as CustomerRecord).linkedUid) {
+          linkedCustomerId = invite.customerId;
+        }
+      } catch {
+        linkedCustomerId = null;
+      }
+    }
 
     const newProfile: Record<string, unknown> = {
       uid: authUser.uid,
@@ -179,7 +238,7 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
       email: emailRaw,
       phone,
       role,
-      customerId: null,
+      customerId: role === 'pembeli' ? linkedCustomerId : null,
       active: true,
       photoURL,
       createdAt: serverTimestamp(),
@@ -203,13 +262,18 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
         active: true,
         updatedAt: serverTimestamp(),
       });
-    } else if (invite) {
+    } else if (invite && (invite.role === 'sales' || invite.role === 'pengirim')) {
       batch.set(doc(db, 'staffDirectory', authUser.uid), {
         uid: authUser.uid,
         name: displayName,
         role: invite.role,
         phone,
         active: true,
+        updatedAt: serverTimestamp(),
+      });
+    } else if (linkedCustomerId) {
+      batch.update(doc(db, 'customers', linkedCustomerId), {
+        linkedUid: authUser.uid,
         updatedAt: serverTimestamp(),
       });
     }
@@ -220,8 +284,8 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
     await writeAudit(
       profile,
       'auth',
-      invite ? 'Aktivasi Staf Pertama' : 'Registrasi Akun',
-      `${profile.name} masuk pertama kali sebagai ${profile.role}`,
+      role === 'pembeli' ? 'Aktivasi Akun Pembeli' : 'Aktivasi Akun Staf',
+      `${profile.name} (${profile.email}) masuk pertama kali sebagai ${role === 'sales' ? 'PIC / Agen' : role}.`,
       profile.uid
     );
     return profile;
@@ -261,10 +325,24 @@ export async function seedInitialConfig(admin: UserProfile): Promise<void> {
     const sSnap = await getDoc(settingsRef);
     if (!sSnap.exists()) {
       batch.set(settingsRef, {
+        commissionEnabled: false,
         commissionRate: 1,
         defaultKurs: 4865,
         businessName: 'Hamra Exchange',
+        supportPhone: '',
+        cashSarBalance: 0,
+        cashSarUpdatedAt: null,
+        cashSarUpdatedBy: null,
         updatedBy: admin.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    const pubContactRef = doc(db, 'publicConfig', 'contact');
+    const pubSnap = await getDoc(pubContactRef);
+    if (!pubSnap.exists()) {
+      batch.set(pubContactRef, {
+        businessName: 'Hamra Exchange',
+        supportPhone: '',
         updatedAt: serverTimestamp(),
       });
     }
@@ -291,6 +369,7 @@ export interface CreateOrderInput {
   date: string;
   customerName: string;
   buyerPhone: string;
+  buyerEmail?: string;
   nominal: number;
   currency: CurrencyCode;
   kurs: number;
@@ -309,12 +388,14 @@ export interface CreateOrderResult {
   orderId: string;
   customerId: string;
   customerAutoCreated: boolean;
+  buyerInviteCreated: boolean;
   paidFromBalanceIdr: number;
 }
 
 /**
  * Atomically creates an order and AUTO-REGISTERS the buyer in `customers/{phone}`
- * on their first purchase (available to both Admin and Sales).
+ * on their first purchase (available to both Admin and PIC / Agen).
+ * Optionally registers the buyer's Google email in `staffInvites` so they can sign in.
  * If Admin enables `deductBalance`, atomically verifies balance and creates an order_payment debit.
  */
 export async function createOrderWithAutoCustomer(
@@ -323,11 +404,15 @@ export async function createOrderWithAutoCustomer(
   staffList: StaffDirectoryEntry[]
 ): Promise<CreateOrderResult> {
   if (actor.role !== 'admin' && actor.role !== 'sales') {
-    throw new Error('Hanya Admin atau Sales yang dapat membuat pesanan.');
+    throw new Error('Hanya Admin atau PIC / Agen yang dapat membuat pesanan.');
   }
 
   const customerName = clip(input.customerName, LIMITS.NAME_MAX);
   const buyerPhone = normalizePhone(input.buyerPhone);
+  const buyerEmailRaw = (input.buyerEmail || '').trim().toLowerCase();
+  if (buyerEmailRaw && !isValidEmailFormat(buyerEmailRaw)) {
+    throw new Error('Format email Google pembeli tidak valid (contoh: nama@gmail.com).');
+  }
   const nominal = Number(input.nominal);
   const kurs = Number(input.kurs);
   const date = clip(input.date || todayStr(), 40);
@@ -395,6 +480,7 @@ export async function createOrderWithAutoCustomer(
           id: buyerPhone,
           name: customerName,
           phone: buyerPhone,
+          email: buyerEmailRaw || null,
           linkedUid: null,
           assignedSalesId: salesId,
           assignedSalesName: salesName,
@@ -424,6 +510,7 @@ export async function createOrderWithAutoCustomer(
           paidFromBalanceIdr = equivalentIdr;
           trx.update(customerRef, {
             name: customerName,
+            ...(buyerEmailRaw ? { email: buyerEmailRaw } : {}),
             balanceIdr: currentBalance - equivalentIdr,
             totalOrders: Number(custData.totalOrders || 0) + 1,
             totalVolumeIdr: Number(custData.totalVolumeIdr || 0) + equivalentIdr,
@@ -453,18 +540,10 @@ export async function createOrderWithAutoCustomer(
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-        } else if (actor.role === 'sales') {
-          // Strict Sales key set matching firestore.rules
-          trx.update(customerRef, {
-            name: customerName,
-            totalOrders: Number(custData.totalOrders || 0) + 1,
-            totalVolumeIdr: Number(custData.totalVolumeIdr || 0) + equivalentIdr,
-            lastOrderAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
         } else {
           trx.update(customerRef, {
             name: customerName,
+            ...(buyerEmailRaw ? { email: buyerEmailRaw } : {}),
             totalOrders: Number(custData.totalOrders || 0) + 1,
             totalVolumeIdr: Number(custData.totalVolumeIdr || 0) + equivalentIdr,
             lastOrderAt: serverTimestamp(),
@@ -511,6 +590,26 @@ export async function createOrderWithAutoCustomer(
       return { orderId, customerId: buyerPhone, customerAutoCreated, paidFromBalanceIdr };
     });
 
+    let buyerInviteCreated = false;
+    if (buyerEmailRaw && buyerEmailRaw !== BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
+      try {
+        await setDoc(doc(db, 'staffInvites', buyerEmailRaw), {
+          email: buyerEmailRaw,
+          name: customerName,
+          phone: buyerPhone,
+          role: 'pembeli',
+          customerId: buyerPhone,
+          active: true,
+          invitedBy: actor.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        buyerInviteCreated = true;
+      } catch {
+        // Non-blocking if email is already registered under Admin or another PIC / Agen
+      }
+    }
+
     if (result.customerAutoCreated) {
       await writeAudit(
         actor,
@@ -527,7 +626,7 @@ export async function createOrderWithAutoCustomer(
       `${result.orderId} · ${customerName} · ${nominal.toLocaleString('id-ID')} ${input.currency}${result.paidFromBalanceIdr > 0 ? ' (Lunas Saldo)' : ''}`,
       result.orderId
     );
-    return result;
+    return { ...result, buyerInviteCreated };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `orders/${orderId}`);
   }
@@ -971,33 +1070,58 @@ export async function deleteBankAccount(admin: UserProfile, bank: BankAccount): 
 
 export async function saveGlobalSettings(
   admin: UserProfile,
-  settings: { commissionRate: number; defaultKurs: number; businessName: string }
+  settings: {
+    commissionEnabled: boolean;
+    commissionRate: number;
+    defaultKurs: number;
+    businessName: string;
+    supportPhone?: string;
+  }
 ): Promise<void> {
   if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat mengubah pengaturan.');
+  const commissionEnabled = Boolean(settings.commissionEnabled);
   const commissionRate = Number(settings.commissionRate);
   const defaultKurs = Number(settings.defaultKurs);
   const businessName = clip(settings.businessName, 100);
+  const supportPhoneRaw = (settings.supportPhone || '').trim();
+  const supportPhone = supportPhoneRaw ? normalizePhone(supportPhoneRaw) : '';
   if (!Number.isFinite(commissionRate) || commissionRate < 0 || commissionRate > LIMITS.MAX_COMMISSION) {
-    throw new Error(`Komisi sales harus antara 0% dan ${LIMITS.MAX_COMMISSION}%.`);
+    throw new Error(`Komisi PIC / Agen harus antara 0% dan ${LIMITS.MAX_COMMISSION}%.`);
   }
   if (!Number.isFinite(defaultKurs) || defaultKurs < LIMITS.MIN_KURS || defaultKurs > LIMITS.MAX_KURS) {
     throw new Error('Kurs default tidak valid.');
   }
   if (businessName.length < 2) throw new Error('Nama usaha minimal 2 karakter.');
+  if (supportPhoneRaw && !isValidNormalizedPhone(supportPhone)) {
+    throw new Error('No. WhatsApp Admin / CS tidak valid (8-18 digit angka).');
+  }
 
   try {
-    await setDoc(doc(db, 'settings', 'global'), {
-      commissionRate,
-      defaultKurs,
+    const batch = writeBatch(db);
+    batch.set(
+      doc(db, 'settings', 'global'),
+      {
+        commissionEnabled,
+        commissionRate,
+        defaultKurs,
+        businessName,
+        supportPhone,
+        updatedBy: admin.uid,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    batch.set(doc(db, 'publicConfig', 'contact'), {
       businessName,
-      updatedBy: admin.uid,
+      supportPhone,
       updatedAt: serverTimestamp(),
     });
+    await batch.commit();
     await writeAudit(
       admin,
       'settings',
       'Ubah Pengaturan',
-      `Komisi: ${commissionRate}%, Kurs Default: Rp ${defaultKurs.toLocaleString('id-ID')}`
+      `Komisi: ${commissionEnabled ? `Aktif (${commissionRate}%)` : 'Nonaktif'}, Kurs Default: Rp ${defaultKurs.toLocaleString('id-ID')}${supportPhone ? `, WA: ${supportPhone}` : ''}`
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'settings/global');
@@ -1075,10 +1199,16 @@ export async function updateUserRoleAndProfile(
 
 export async function addOrInviteStaffMember(
   admin: UserProfile,
-  input: { name: string; email: string; phone: string; role: 'sales' | 'pengirim' },
+  input: {
+    name: string;
+    email: string;
+    phone: string;
+    role: 'sales' | 'pengirim' | 'pembeli';
+    customerId?: string | null;
+  },
   existingUsers: UserProfile[]
 ): Promise<'promoted' | 'invited'> {
-  if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat menambahkan Sales atau Pengirim.');
+  if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat menambahkan akun.');
   const name = clip(input.name, LIMITS.NAME_MAX);
   const emailLower = input.email.trim().toLowerCase();
   const phone = normalizePhone(input.phone);
@@ -1117,6 +1247,7 @@ export async function addOrInviteStaffMember(
         name,
         phone,
         role: input.role,
+        customerId: input.role === 'pembeli' ? input.customerId || null : null,
         active: true,
         invitedBy: admin.uid,
         updatedAt: serverTimestamp(),
@@ -1127,6 +1258,7 @@ export async function addOrInviteStaffMember(
         name,
         phone,
         role: input.role,
+        customerId: input.role === 'pembeli' ? input.customerId || null : null,
         active: true,
         invitedBy: admin.uid,
         createdAt: serverTimestamp(),
@@ -1137,8 +1269,8 @@ export async function addOrInviteStaffMember(
     await writeAudit(
       admin,
       'user',
-      'Tambah Undangan Staf',
-      `${name} (${emailLower}) didaftarkan sebagai ${input.role}.`,
+      input.role === 'pembeli' ? 'Tambah Undangan Pembeli' : 'Tambah Undangan Staf',
+      `${name} (${emailLower}) didaftarkan sebagai ${input.role === 'sales' ? 'PIC / Agen' : input.role}.`,
       emailLower
     );
     return 'invited';
@@ -1147,11 +1279,16 @@ export async function addOrInviteStaffMember(
   }
 }
 
-export async function deleteStaffInvite(admin: UserProfile, invite: StaffInviteRecord): Promise<void> {
-  if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat menghapus undangan staf.');
+export async function deleteStaffInvite(actor: UserProfile, invite: StaffInviteRecord): Promise<void> {
+  const canDelete =
+    actor.role === 'admin' ||
+    (actor.role === 'sales' && invite.role === 'pembeli' && invite.invitedBy === actor.uid);
+  if (!canDelete) {
+    throw new Error('Anda hanya dapat menghapus undangan pembeli yang Anda daftarkan.');
+  }
   try {
     await deleteDoc(doc(db, 'staffInvites', invite.email));
-    await writeAudit(admin, 'user', 'Hapus Undangan Staf', `${invite.name} (${invite.email}) dihapus.`, invite.email);
+    await writeAudit(actor, 'user', 'Hapus Undangan Email', `${invite.name} (${invite.email}) dihapus.`, invite.email);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `staffInvites/${invite.email}`);
   }
@@ -1222,14 +1359,21 @@ export async function linkUserToCustomer(
 
 export async function createManualCustomer(
   admin: UserProfile,
-  input: { name: string; phone: string; notes?: string; assignedSalesId?: string },
+  input: { name: string; phone: string; email?: string; notes?: string; assignedSalesId?: string },
   staffList: StaffDirectoryEntry[]
-): Promise<string> {
+): Promise<{ customerId: string; inviteCreated: boolean }> {
   if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat menambah pembeli manual.');
   const name = clip(input.name, LIMITS.NAME_MAX);
   const phone = normalizePhone(input.phone);
+  const emailLower = (input.email || '').trim().toLowerCase();
   if (!name) throw new Error('Nama pembeli wajib diisi.');
   if (!isValidNormalizedPhone(phone)) throw new Error('Nomor WhatsApp tidak valid.');
+  if (emailLower && !isValidEmailFormat(emailLower)) {
+    throw new Error('Format email Google pembeli tidak valid.');
+  }
+  if (emailLower && emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
+    throw new Error('Email ini sudah terdaftar sebagai Admin utama.');
+  }
 
   const ref = doc(db, 'customers', phone);
   const existing = await getDoc(ref);
@@ -1240,10 +1384,12 @@ export async function createManualCustomer(
     : undefined;
 
   try {
-    await setDoc(ref, {
+    const batch = writeBatch(db);
+    batch.set(ref, {
       id: phone,
       name,
       phone,
+      email: emailLower || null,
       linkedUid: null,
       assignedSalesId: sales?.uid || admin.uid,
       assignedSalesName: sales?.name || admin.name,
@@ -1259,9 +1405,245 @@ export async function createManualCustomer(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    await writeAudit(admin, 'customer', 'Tambah Pembeli Manual', `${name} (${phone})`, phone);
-    return phone;
+    let inviteCreated = false;
+    if (emailLower) {
+      batch.set(doc(db, 'staffInvites', emailLower), {
+        email: emailLower,
+        name,
+        phone,
+        role: 'pembeli',
+        customerId: phone,
+        active: true,
+        invitedBy: admin.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      inviteCreated = true;
+    }
+    await batch.commit();
+    await writeAudit(
+      admin,
+      'customer',
+      'Tambah Pembeli Manual',
+      `${name} (${phone})${emailLower ? ` · Login: ${emailLower}` : ''}`,
+      phone
+    );
+    return { customerId: phone, inviteCreated };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `customers/${phone}`);
   }
 }
+
+/**
+ * Allows PIC / Agen (and Admin) to register a buyer (`pembeli` ONLY) into CRM
+ * and optionally allowlist their Google email so the buyer can sign in.
+ */
+export async function registerBuyerByStaff(
+  actor: UserProfile,
+  input: { name: string; phone: string; email?: string; notes?: string },
+  existingBuyerInvites: StaffInviteRecord[]
+): Promise<{ customerId: string; customerExisted: boolean; inviteCreated: boolean }> {
+  if (actor.role !== 'sales' && actor.role !== 'admin') {
+    throw new Error('Hanya PIC / Agen atau Admin yang dapat mendaftarkan pembeli.');
+  }
+  const name = clip(input.name, LIMITS.NAME_MAX);
+  const phone = normalizePhone(input.phone);
+  const emailLower = (input.email || '').trim().toLowerCase();
+
+  if (!name) throw new Error('Nama pembeli wajib diisi.');
+  if (!isValidNormalizedPhone(phone)) {
+    throw new Error('Nomor WhatsApp tidak valid (8-18 digit angka, contoh: 081234567890).');
+  }
+  if (emailLower && !isValidEmailFormat(emailLower)) {
+    throw new Error('Format email Google pembeli tidak valid (contoh: nama@gmail.com).');
+  }
+  if (emailLower && emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
+    throw new Error('Email ini tidak dapat didaftarkan sebagai pembeli.');
+  }
+
+  const custRef = doc(db, 'customers', phone);
+  const existingCust = await getDoc(custRef);
+  const customerExisted = existingCust.exists();
+
+  const existingInvite = emailLower
+    ? existingBuyerInvites.find((i) => i.email.toLowerCase() === emailLower)
+    : undefined;
+
+  try {
+    const batch = writeBatch(db);
+    if (!customerExisted) {
+      batch.set(custRef, {
+        id: phone,
+        name,
+        phone,
+        email: emailLower || null,
+        linkedUid: null,
+        assignedSalesId: actor.uid,
+        assignedSalesName: actor.name,
+        balanceIdr: 0,
+        totalOrders: 0,
+        totalVolumeIdr: 0,
+        firstOrderId: null,
+        autoRegistered: false,
+        notes: clip(input.notes || '', 500),
+        active: true,
+        createdBy: actor.uid,
+        lastOrderAt: null,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (emailLower || input.notes !== undefined) {
+      const updates: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if (emailLower) updates.email = emailLower;
+      if (input.notes !== undefined && input.notes.trim()) updates.notes = clip(input.notes, 500);
+      batch.update(custRef, updates);
+    }
+
+    let inviteCreated = false;
+    if (emailLower) {
+      const inviteRef = doc(db, 'staffInvites', emailLower);
+      if (existingInvite) {
+        batch.update(inviteRef, {
+          name,
+          phone,
+          role: 'pembeli',
+          customerId: phone,
+          active: true,
+          invitedBy: actor.uid,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(inviteRef, {
+          email: emailLower,
+          name,
+          phone,
+          role: 'pembeli',
+          customerId: phone,
+          active: true,
+          invitedBy: actor.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      inviteCreated = true;
+    }
+
+    await batch.commit();
+    await writeAudit(
+      actor,
+      'customer',
+      'Tambah Pembeli oleh PIC / Agen',
+      `${name} (${phone})${emailLower ? ` · Email Login: ${emailLower}` : ''}`,
+      phone
+    );
+    return { customerId: phone, customerExisted, inviteCreated };
+  } catch (error) {
+    const raw = error instanceof Error ? error.message : String(error);
+    if (raw.toLowerCase().includes('permission') && emailLower) {
+      throw new Error('Email tersebut mungkin sudah terdaftar oleh Admin atau PIC / Agen lain.');
+    }
+    handleFirestoreError(error, OperationType.WRITE, `customers/${phone}`);
+  }
+}
+
+export interface UpdateCashSarInput {
+  mode: 'add' | 'subtract' | 'set';
+  amountSar: number;
+  nextKurs?: number;
+  note?: string;
+}
+
+export interface UpdateCashSarResult {
+  previousSar: number;
+  nextSar: number;
+  kurs: number;
+}
+
+/**
+ * Atomically updates available Cash SAR stock balance (add/subtract/set)
+ * and optionally updates the active SAR->IDR exchange rate (`defaultKurs`).
+ * Changes propagate in real time to all role views subscribed to `settings/global`.
+ */
+export async function updateCashSarAndRate(
+  admin: UserProfile,
+  input: UpdateCashSarInput
+): Promise<UpdateCashSarResult> {
+  if (admin.role !== 'admin') {
+    throw new Error('Hanya Admin yang dapat memperbarui saldo Cash SAR dan rate.');
+  }
+
+  const amountSar = Number(input.amountSar);
+  if (!Number.isFinite(amountSar) || amountSar < 0 || amountSar > LIMITS.MAX_CASH_SAR) {
+    throw new Error(`Nominal Cash SAR harus antara 0 dan ${LIMITS.MAX_CASH_SAR.toLocaleString('id-ID')} SAR.`);
+  }
+  if ((input.mode === 'add' || input.mode === 'subtract') && amountSar === 0 && input.nextKurs === undefined) {
+    throw new Error('Masukkan nominal Cash SAR atau perbarui rate kurs.');
+  }
+  if (input.nextKurs !== undefined) {
+    const k = Number(input.nextKurs);
+    if (!Number.isFinite(k) || k < LIMITS.MIN_KURS || k > LIMITS.MAX_KURS) {
+      throw new Error(`Rate / kurs harus antara ${LIMITS.MIN_KURS} dan ${LIMITS.MAX_KURS}.`);
+    }
+  }
+
+  const settingsRef = doc(db, 'settings', 'global');
+  try {
+    const res = await runTransaction(db, async (trx) => {
+      const snap = await trx.get(settingsRef);
+      const current = snap.exists() ? (snap.data() as GlobalSettings) : null;
+      const previousSar = Math.max(0, Number(current?.cashSarBalance ?? 0));
+
+      let nextSar = previousSar;
+      if (input.mode === 'add') {
+        nextSar = Number((previousSar + amountSar).toFixed(2));
+      } else if (input.mode === 'subtract') {
+        nextSar = Number((previousSar - amountSar).toFixed(2));
+        if (nextSar < 0) {
+          throw new Error(
+            `Saldo Cash SAR tidak mencukupi (Tersedia: ${previousSar.toLocaleString('id-ID')} SAR, Pengurangan: ${amountSar.toLocaleString('id-ID')} SAR).`
+          );
+        }
+      } else {
+        nextSar = Number(amountSar.toFixed(2));
+      }
+
+      if (nextSar > LIMITS.MAX_CASH_SAR) {
+        throw new Error(`Total saldo Cash SAR melebihi batas maksimum ${LIMITS.MAX_CASH_SAR.toLocaleString('id-ID')} SAR.`);
+      }
+
+      const resolvedKurs =
+        input.nextKurs !== undefined ? Number(input.nextKurs) : Number(current?.defaultKurs ?? 4865);
+
+      const payload: Record<string, unknown> = {
+        commissionEnabled: Boolean(current?.commissionEnabled ?? false),
+        commissionRate: Number(current?.commissionRate ?? 1),
+        defaultKurs: resolvedKurs,
+        businessName: current?.businessName || 'Hamra Exchange',
+        supportPhone: current?.supportPhone || '',
+        cashSarBalance: nextSar,
+        cashSarUpdatedAt: serverTimestamp(),
+        cashSarUpdatedBy: admin.uid,
+        updatedBy: admin.uid,
+        updatedAt: serverTimestamp(),
+      };
+
+      trx.set(settingsRef, payload);
+      return { previousSar, nextSar, kurs: resolvedKurs };
+    });
+
+    const modeLabel = input.mode === 'add' ? 'Tambah' : input.mode === 'subtract' ? 'Kurangi' : 'Atur Langsung';
+    const noteText = clip(input.note || '', 160);
+    await writeAudit(
+      admin,
+      'settings',
+      'Update Cash SAR & Rate',
+      `${modeLabel}: ${res.previousSar.toLocaleString('id-ID')} → ${res.nextSar.toLocaleString('id-ID')} SAR · Rate: Rp ${res.kurs.toLocaleString('id-ID')}/SAR${noteText ? ` · Catatan: ${noteText}` : ''}`,
+      'global'
+    );
+
+    return res;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'settings/global');
+  }
+}
+
