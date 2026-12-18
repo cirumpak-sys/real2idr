@@ -1,0 +1,191 @@
+import { useState } from 'react';
+import { Camera, CheckCircle2, Loader2 } from 'lucide-react';
+import type { OrderRecord, UserProfile } from '../types';
+import { compressImageSecure } from '../lib/format';
+import { submitDeliveryProof } from '../lib/services';
+import { extractFriendlyError } from '../firebase';
+import { useToast } from './ToastProvider';
+import { OrderCard } from './OrderCard';
+import { Modal, ProofViewerModal } from './Modal';
+
+interface SenderViewProps {
+  user: UserProfile;
+  orders: OrderRecord[];
+}
+
+export function SenderView({ user, orders }: SenderViewProps) {
+  const { notify } = useToast();
+  const [uploadOrder, setUploadOrder] = useState<OrderRecord | null>(null);
+  const [proof, setProof] = useState<{ dataUrl: string; mimeType: 'image/jpeg' } | null>(null);
+  const [compressing, setCompressing] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [viewProofOrder, setViewProofOrder] = useState<OrderRecord | null>(null);
+
+  const activeTasks = orders.filter((o) => o.status === 'processing');
+  const sentOrDone = orders.filter((o) => o.status === 'sent' || o.status === 'completed');
+
+  const handleFileChange = async (file: File | undefined) => {
+    if (!file) return;
+    setCompressing(true);
+    try {
+      const res = await compressImageSecure(file);
+      setProof(res);
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setCompressing(false);
+    }
+  };
+
+  const handleConfirmSent = async () => {
+    if (!uploadOrder || !proof || submitting) return;
+    setSubmitting(true);
+    try {
+      await submitDeliveryProof(user, uploadOrder, proof);
+      notify(`Pesanan ${uploadOrder.id} ditandai terkirim dengan bukti.`, 'success');
+      setUploadOrder(null);
+      setProof(null);
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <p className="text-xs text-slate-500">Portal Pengirim / Kurir</p>
+          <h1 className="text-xl font-bold text-slate-900 mt-0.5">{user.name}</h1>
+        </div>
+        <div className="flex items-center gap-6 text-sm font-mono tabular-nums">
+          <div>
+            <div className="text-[11px] font-sans text-slate-500">Perlu Dikirim</div>
+            <div className="text-xl font-bold text-blue-700">{activeTasks.length}</div>
+          </div>
+          <div>
+            <div className="text-[11px] font-sans text-slate-500">Selesai / Terkirim</div>
+            <div className="text-xl font-bold text-emerald-700">{sentOrDone.length}</div>
+          </div>
+        </div>
+      </div>
+
+      <section className="space-y-3">
+        <h2 className="text-base font-semibold text-slate-900">Tugas Pengiriman Aktif ({activeTasks.length})</h2>
+        {activeTasks.length === 0 ? (
+          <div className="bg-white border border-dashed border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
+            Tidak ada tugas pengiriman aktif saat ini.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {activeTasks.map((o) => (
+              <OrderCard
+                key={o.id}
+                order={o}
+                role="pengirim"
+                onOpenSenderProofUpload={(ord) => {
+                  setProof(null);
+                  setUploadOrder(ord);
+                }}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-base font-semibold text-slate-900">Riwayat Terkirim &amp; Selesai ({sentOrDone.length})</h2>
+        {sentOrDone.length === 0 ? (
+          <div className="bg-white border border-dashed border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-500">
+            Belum ada pengiriman selesai.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {sentOrDone.map((o) => (
+              <OrderCard key={o.id} order={o} role="pengirim" onViewProof={(ord) => setViewProofOrder(ord)} />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {uploadOrder && (
+        <Modal
+          title="Unggah Bukti Penyerahan"
+          subtitle={`Order ${uploadOrder.id} · Penerima: ${uploadOrder.customerName}`}
+          onClose={() => {
+            setUploadOrder(null);
+            setProof(null);
+          }}
+        >
+          <div className="space-y-4">
+            <label className="flex flex-col items-center justify-center p-6 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 hover:border-blue-500 cursor-pointer transition-colors text-center">
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => handleFileChange(e.target.files?.[0])}
+              />
+              {compressing ? (
+                <div className="flex items-center gap-2 text-sm text-slate-600">
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                  <span>Memproses foto...</span>
+                </div>
+              ) : proof ? (
+                <div className="space-y-2">
+                  <img
+                    src={proof.dataUrl}
+                    alt="Pratinjau bukti penyerahan"
+                    className="max-h-52 rounded-lg border border-slate-200 mx-auto"
+                  />
+                  <div className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                    <CheckCircle2 className="w-4 h-4" />
+                    Foto siap dikirim · Klik untuk ganti
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <Camera className="w-7 h-7 text-slate-400 mb-2" />
+                  <span className="text-sm font-medium text-slate-800">Ambil atau pilih foto bukti penyerahan</span>
+                  <span className="text-xs text-slate-500 mt-0.5">Wajib diunggah sebelum status diubah ke Terkirim</span>
+                </>
+              )}
+            </label>
+
+            <div className="flex items-center gap-2 justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setUploadOrder(null);
+                  setProof(null);
+                }}
+                className="px-4 py-2 text-sm font-medium text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={!proof || submitting}
+                onClick={handleConfirmSent}
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
+              >
+                {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                Konfirmasi Terkirim
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {viewProofOrder?.senderProofId && (
+        <ProofViewerModal
+          proofId={viewProofOrder.senderProofId}
+          title={`Bukti Penyerahan — ${viewProofOrder.id}`}
+          meta={`Penerima: ${viewProofOrder.customerName}`}
+          onClose={() => setViewProofOrder(null)}
+        />
+      )}
+    </div>
+  );
+}

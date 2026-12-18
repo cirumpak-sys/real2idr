@@ -1,0 +1,307 @@
+import { useState } from 'react';
+import { Camera, Check, Copy, ExternalLink, MessageCircle, Truck, User } from 'lucide-react';
+import {
+  ORDER_TRANSITIONS,
+  STATUS_META,
+  type OrderRecord,
+  type OrderStatus,
+  type StaffDirectoryEntry,
+  type UserRole,
+} from '../types';
+import {
+  buildBuyerMessage,
+  buildBuyerReply,
+  buildSenderMessage,
+  buildSenderReply,
+  fmtIDR,
+  fmtNum,
+  fmtSAR,
+  waLink,
+} from '../lib/format';
+import { OrderStatusBadge, PaymentStatusLabel } from './StatusBadge';
+import { useToast } from './ToastProvider';
+
+interface OrderCardProps {
+  order: OrderRecord;
+  role: UserRole;
+  staffList?: StaffDirectoryEntry[];
+  onChangeStatus?: (order: OrderRecord, status: OrderStatus) => Promise<void>;
+  onAssignSender?: (order: OrderRecord, sender: StaffDirectoryEntry) => Promise<void>;
+  onOpenSenderProofUpload?: (order: OrderRecord) => void;
+  onViewProof?: (order: OrderRecord) => void;
+}
+
+export function OrderCard({
+  order,
+  role,
+  staffList = [],
+  onChangeStatus,
+  onAssignSender,
+  onOpenSenderProofUpload,
+  onViewProof,
+}: OrderCardProps) {
+  const { notify } = useToast();
+  const [copied, setCopied] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const previewMsg =
+    role === 'pengirim' ? buildSenderMessage(order) : buildBuyerMessage(order);
+  const copyMsg =
+    role === 'pembeli'
+      ? buildBuyerReply(order)
+      : role === 'pengirim'
+        ? buildSenderReply(order)
+        : buildBuyerMessage(order);
+
+  const senderOptions = staffList.filter((s) => s.active && s.role === 'pengirim');
+  const allowedNext = ORDER_TRANSITIONS[order.status] || [];
+
+  const buyerWa = waLink(order.buyerPhone, buildBuyerMessage(order));
+  const senderWa = waLink(order.senderPhone, buildSenderMessage(order));
+  const salesReplyWa = waLink(order.salesPhone, buildBuyerReply(order));
+  const senderConfirmWa = waLink(order.salesPhone, buildSenderReply(order));
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(copyMsg);
+      setCopied(true);
+      notify('Format pesan disalin ke clipboard.', 'success');
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      notify('Gagal menyalin pesan.', 'error');
+    }
+  };
+
+  const handleStatusChange = async (next: OrderStatus) => {
+    if (!onChangeStatus || next === order.status) return;
+    setBusy(true);
+    try {
+      await onChangeStatus(order, next);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSenderChange = async (uid: string) => {
+    if (!onAssignSender || !uid) return;
+    const sender = senderOptions.find((s) => s.uid === uid);
+    if (!sender) return;
+    setBusy(true);
+    try {
+      await onAssignSender(order, sender);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const eqText = order.currency === 'SAR' ? fmtIDR(order.equivalentIdr) : fmtSAR(order.equivalentSar);
+
+  return (
+    <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 transition-colors hover:border-slate-300">
+      <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-xs font-semibold text-slate-900 bg-slate-100 px-2 py-0.5 rounded">
+              {order.id}
+            </span>
+            <OrderStatusBadge status={order.status} />
+            <span className="text-xs text-slate-500">{order.date}</span>
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+            <span className="font-semibold text-slate-900">{order.customerName}</span>
+            <span className="text-slate-300">·</span>
+            <span className="font-mono text-xs text-slate-600 tabular-nums">{order.buyerPhone}</span>
+            <span className="text-slate-300">·</span>
+            <PaymentStatusLabel status={order.paymentStatus} />
+          </div>
+        </div>
+
+        <div className="text-right shrink-0">
+          <div className="font-mono text-base font-bold text-slate-900 tabular-nums">
+            {fmtNum(order.nominal)} {order.currency}
+          </div>
+          <div className="font-mono text-xs text-slate-500 tabular-nums">
+            ≈ {eqText} · Kurs {fmtNum(order.kurs)}
+          </div>
+        </div>
+      </div>
+
+      {/* Key metadata row */}
+      <div className="py-3 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+        <div>
+          <div className="text-slate-400">Tujuan</div>
+          <div className="font-medium text-slate-800 truncate">{order.tujuan || '—'}</div>
+        </div>
+        <div>
+          <div className="text-slate-400">Status Transfer</div>
+          <div className="font-medium text-slate-800 uppercase">{order.statusTransfer}</div>
+        </div>
+        <div>
+          <div className="text-slate-400">Sales</div>
+          <div className="font-medium text-slate-800 truncate inline-flex items-center gap-1">
+            <User className="w-3 h-3 text-slate-400" />
+            {order.salesName}
+          </div>
+        </div>
+        <div>
+          <div className="text-slate-400">Pengirim</div>
+          <div className="font-medium text-slate-800 truncate inline-flex items-center gap-1">
+            <Truck className="w-3 h-3 text-slate-400" />
+            {order.senderName || 'Belum ditugaskan'}
+          </div>
+        </div>
+      </div>
+
+      {(order.reservasi || order.ongkir || order.keterangan) && (
+        <div className="pb-3 text-xs text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
+          {order.reservasi && <span>Reservasi: <strong className="text-slate-800">{order.reservasi}</strong></span>}
+          {order.ongkir && <span>Ongkir: <strong className="text-slate-800">{order.ongkir}</strong></span>}
+          {order.keterangan && <span>Catatan: <strong className="text-slate-800">{order.keterangan}</strong></span>}
+        </div>
+      )}
+
+      {/* Admin Controls */}
+      {role === 'admin' && (
+        <div className="py-3 border-t border-slate-100 flex flex-wrap items-center gap-3">
+          {allowedNext.length > 0 && onChangeStatus && (
+            <label className="inline-flex items-center gap-2 text-xs">
+              <span className="text-slate-500">Ubah status:</span>
+              <select
+                value={order.status}
+                disabled={busy}
+                onChange={(e) => handleStatusChange(e.target.value as OrderStatus)}
+                className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600"
+              >
+                <option value={order.status}>{STATUS_META[order.status].label} (Saat ini)</option>
+                {allowedNext.map((st) => (
+                  <option key={st} value={st}>
+                    → {STATUS_META[st].label}
+                    {st === 'cancelled' && order.paymentStatus === 'paid_balance' ? ' (Refund Saldo)' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          {order.status !== 'completed' && order.status !== 'cancelled' && onAssignSender && (
+            <label className="inline-flex items-center gap-2 text-xs">
+              <span className="text-slate-500">Pengirim:</span>
+              <select
+                value={order.senderId || ''}
+                disabled={busy}
+                onChange={(e) => handleSenderChange(e.target.value)}
+                className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600"
+              >
+                <option value="">Pilih pengirim...</option>
+                {senderOptions.map((s) => (
+                  <option key={s.uid} value={s.uid}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+      )}
+
+      {/* Message Preview Toggle */}
+      {expanded && (
+        <pre className="my-3 p-3.5 rounded-lg bg-slate-900 text-slate-100 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words overflow-x-auto">
+          {previewMsg}
+        </pre>
+      )}
+
+      {/* Action Buttons */}
+      <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
+        {(role === 'admin' || role === 'sales') && buyerWa && (
+          <a
+            href={buyerWa}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition-colors whitespace-nowrap"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            WhatsApp Pembeli
+            <ExternalLink className="w-3 h-3 opacity-80" />
+          </a>
+        )}
+
+        {role === 'admin' && senderWa && (
+          <a
+            href={senderWa}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap"
+          >
+            <Truck className="w-3.5 h-3.5" />
+            Kirim ke Pengirim
+          </a>
+        )}
+
+        {role === 'pembeli' && salesReplyWa && (
+          <a
+            href={salesReplyWa}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition-colors whitespace-nowrap"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            Konfirmasi ke Sales
+          </a>
+        )}
+
+        {role === 'pengirim' && senderConfirmWa && (
+          <a
+            href={senderConfirmWa}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition-colors whitespace-nowrap"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            Konfirmasi ke Admin
+          </a>
+        )}
+
+        {role === 'pengirim' && order.status === 'processing' && !order.hasSenderProof && onOpenSenderProofUpload && (
+          <button
+            type="button"
+            onClick={() => onOpenSenderProofUpload(order)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap"
+          >
+            <Camera className="w-3.5 h-3.5" />
+            Unggah Bukti &amp; Tandai Terkirim
+          </button>
+        )}
+
+        {order.hasSenderProof && order.senderProofId && onViewProof && (
+          <button
+            type="button"
+            onClick={() => onViewProof(order)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 transition-colors whitespace-nowrap"
+          >
+            <Camera className="w-3.5 h-3.5" />
+            Lihat Bukti Penyerahan
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+        >
+          {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+          {copied ? 'Disalin' : 'Salin Format'}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="px-3 py-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 transition-colors whitespace-nowrap"
+        >
+          {expanded ? 'Tutup Teks' : 'Lihat Teks WA'}
+        </button>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,2815 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>IDR → SAR — Multi Rekening & Sistem Penukaran</title>
+<style>
+:root{
+  --bg-dark:#0b0d13; --panel:#12161f; --border:#232a38;
+  --text:#e6e9ef; --muted:#8b93a7;
+  --accent:#4f9cf9; --green:#10b981; --amber:#f59e0b;
+  --red:#ef4444; --purple:#8b5cf6;
+  --light-bg:#f4f6f9; --light-card:#ffffff; --light-text:#2c3e50; --light-muted:#7f8c8d;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Segoe UI',system-ui,-apple-system,sans-serif;
+  background:radial-gradient(1200px 600px at 50% -10%,#1a2233 0%,#0b0d13 55%);
+  color:var(--text);min-height:100vh;padding:20px;-webkit-font-smoothing:antialiased}
+#app{max-width:1280px;margin:0 auto}
+
+.login-wrap{min-height:80vh;display:flex;align-items:center;justify-content:center}
+.login-card{width:100%;max-width:420px;background:var(--panel);border:1px solid var(--border);
+  border-radius:20px;padding:36px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+.login-card .logo{font-size:44px;text-align:center;margin-bottom:8px}
+.login-card h1{text-align:center;font-size:24px;margin-bottom:6px}
+.login-card .muted{text-align:center;margin-bottom:24px;font-size:14px}
+
+.topbar{display:flex;align-items:center;justify-content:space-between;
+  margin-bottom:24px;flex-wrap:wrap;gap:12px}
+.brand{display:flex;align-items:center;gap:10px}
+.logo-sm{font-size:28px}
+.brand-name{font-weight:700;font-size:18px}
+.brand-sub{font-size:12px;color:var(--muted)}
+.top-right{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.live-dot{width:8px;height:8px;border-radius:50%;background:var(--green);
+  box-shadow:0 0 0 0 rgba(16,185,129,.7);animation:pulse 1.6s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(16,185,129,.7)}70%{box-shadow:0 0 0 8px rgba(16,185,129,0)}100%{box-shadow:0 0 0 0 rgba(16,185,129,0)}}
+.live-text{font-size:12px;color:var(--green);font-weight:600}
+.role-badge{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;
+  padding:4px 10px;border-radius:999px;background:#1e293b;color:#93c5fd}
+.role-badge.admin{background:#3b1d5e;color:#c4b5fd}
+.role-badge.sales{background:#1e3a5f;color:#93c5fd}
+.role-badge.pembeli{background:#0c3b2e;color:#6ee7b7}
+.role-badge.pengirim{background:#3b2f0c;color:#fcd34d}
+.user-name{font-size:14px;color:var(--muted)}
+
+.btn{font-family:inherit;font-size:14px;font-weight:600;padding:10px 16px;
+  border-radius:10px;border:1px solid transparent;cursor:pointer;transition:.15s;
+  background:#1e2534;color:var(--text);text-decoration:none;display:inline-flex;
+  align-items:center;gap:6px;white-space:nowrap}
+.btn:hover{filter:brightness(1.15)}
+.btn.primary{background:linear-gradient(135deg,#4f9cf9,#3b82f6);color:#fff;border:none}
+.btn.green{background:linear-gradient(135deg,#10b981,#059669);color:#fff;border:none}
+.btn.red{background:linear-gradient(135deg,#ef4444,#dc2626);color:#fff;border:none}
+.btn.ghost{background:transparent;border:1px solid var(--border);color:var(--muted)}
+.btn.ghost:hover{color:var(--text);border-color:#3a4358}
+.btn.sm{padding:6px 12px;font-size:12px;border-radius:8px}
+.btn.block{width:100%;justify-content:center}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+
+.card{background:var(--panel);border:1px solid var(--border);border-radius:16px;
+  padding:22px;margin-bottom:20px}
+.card h2{font-size:16px;margin-bottom:16px}
+.card-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}
+.card-head h2{margin:0}
+
+.balance-card{background:linear-gradient(135deg,#0c3b2e 0%,#0a2820 100%);
+  border:1px solid #10b981;border-radius:16px;padding:22px;margin-bottom:20px}
+.balance-card .label{font-size:12px;color:#6ee7b7;margin-bottom:6px;letter-spacing:.3px}
+.balance-card .value{font-size:34px;font-weight:800;color:#fff;letter-spacing:-1px}
+.balance-card .sub{font-size:12px;color:#a7f3d0;margin-top:8px}
+.balance-card .pending{font-size:12px;color:#fbbf24;margin-top:8px;font-weight:600}
+
+.sales-stats{background:linear-gradient(135deg,#1e3a5f,#0f1e2e);
+  border:1px solid #4f9cf9;border-radius:16px;padding:22px;margin-bottom:20px}
+.sales-stats .label{font-size:12px;color:#93c5fd;margin-bottom:6px}
+.sales-stats .stat-row{display:flex;gap:24px;flex-wrap:wrap;margin-top:8px}
+.sales-stats .stat-item .k{font-size:11px;color:#93c5fd;margin-bottom:4px}
+.sales-stats .stat-item .v{font-size:24px;font-weight:800;color:#fff}
+
+.field{margin-bottom:14px}
+.field label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px;font-weight:500}
+.field input,.field select,.field textarea{width:100%;padding:10px 12px;border-radius:10px;
+  border:1px solid var(--border);background:#0f1420;color:var(--text);
+  font-family:inherit;font-size:13px;outline:none;transition:.15s}
+.field input:focus,.field select:focus,.field textarea:focus{border-color:var(--accent);
+  box-shadow:0 0 0 3px rgba(79,156,249,.15)}
+.field input[type="radio"],.field input[type="checkbox"]{width:auto;padding:0}
+.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
+.checkbox-row{display:flex;align-items:center;gap:8px;font-size:13px;
+  color:var(--text);padding:10px 12px;background:#0f1420;border-radius:10px;
+  border:1px solid var(--border);cursor:pointer;user-select:none;margin-bottom:12px}
+.checkbox-row input{width:16px;height:16px;cursor:pointer}
+
+.file-upload{border:2px dashed #2a3a55;border-radius:10px;padding:18px;text-align:center;
+  cursor:pointer;transition:.2s;background:#0a0e17}
+.file-upload:hover{border-color:var(--accent);background:#0f1420}
+.file-upload input[type="file"]{display:none}
+.file-upload .icon{font-size:28px;margin-bottom:6px}
+.file-upload .text{font-size:13px;color:var(--muted)}
+.file-upload .text b{color:var(--text)}
+.proof-preview{margin-top:10px;text-align:center}
+.proof-preview img{max-width:220px;max-height:220px;border-radius:10px;border:1px solid var(--border)}
+.proof-preview .caption{font-size:11px;color:var(--muted);margin-top:6px}
+
+/* ===== MULTI BANK UI ===== */
+.bank-select-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-bottom:12px}
+.bank-option{display:flex;gap:10px;padding:12px;border-radius:10px;border:2px solid var(--border);
+  background:#0f1420;cursor:pointer;transition:.15s;align-items:flex-start}
+.bank-option:hover{border-color:#3a4358;background:#141a26}
+.bank-option.selected{border-color:#10b981;background:rgba(16,185,129,.08);
+  box-shadow:0 0 0 3px rgba(16,185,129,.12)}
+.bank-option input[type="radio"]{margin-top:3px;accent-color:#10b981;cursor:pointer;flex-shrink:0}
+.bank-option .bank-info{flex:1;min-width:0}
+.bank-option .bank-name{font-weight:700;font-size:14px;color:#fff}
+.bank-option .bank-account{font-family:'SF Mono',Consolas,monospace;font-size:13px;color:#93c5fd;margin-top:2px}
+.bank-option .bank-holder{font-size:11px;color:var(--muted);margin-top:2px}
+
+.bank-list{display:flex;flex-direction:column;gap:10px;margin-top:14px}
+.bank-card{background:#0f1420;border:1px solid var(--border);border-radius:12px;padding:14px;
+  display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.bank-card .bank-details{flex:1;min-width:220px}
+.bank-card .bank-title{font-weight:700;font-size:14px;color:#fff;
+  display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.bank-card .bank-title .bank-icon{font-size:16px}
+.bank-card .bank-row{font-size:12.5px;color:var(--muted);margin-top:2px}
+.bank-card .bank-row b{color:#93c5fd;font-family:'SF Mono',Consolas,monospace}
+.bank-card-actions{display:flex;gap:6px}
+
+.bank-form{background:#0f1420;border:1px dashed #2a3a55;border-radius:12px;
+  padding:16px;margin-bottom:14px}
+.bank-form h3{font-size:13px;margin-bottom:12px;color:var(--accent)}
+
+.bank-summary{background:rgba(16,185,129,.08);border:1px dashed #10b981;border-radius:10px;
+  padding:12px 14px;margin-bottom:12px;font-size:12.5px}
+.bank-summary .row{display:flex;justify-content:space-between;padding:3px 0}
+.bank-summary .row .k{color:var(--muted)}
+.bank-summary .row .v{font-weight:700;color:#fff;font-family:'SF Mono',Consolas,monospace}
+
+.bank-info-old{background:#0a0e17;border:1px dashed #2a3a55;border-radius:10px;
+  padding:14px;margin-bottom:14px}
+.bank-info-old .label{font-size:11px;color:var(--muted);text-transform:uppercase;
+  letter-spacing:.5px;margin-bottom:6px}
+
+.order-card{background:#0f1420;border:1px solid var(--border);border-radius:12px;
+  padding:16px;margin-bottom:14px}
+.order-head{display:flex;justify-content:space-between;align-items:center;
+  margin-bottom:10px;flex-wrap:wrap;gap:8px}
+.order-head code{background:#1a2233;padding:3px 8px;border-radius:6px;
+  font-size:12px;color:#93c5fd;font-family:'SF Mono',Consolas,monospace}
+.order-info{display:flex;flex-wrap:wrap;gap:8px;font-size:12.5px;
+  color:var(--muted);margin-bottom:12px}
+.order-info span{background:#1a2233;padding:4px 10px;border-radius:8px}
+.msg-preview{background:#0a0e17;border:1px solid #1e293b;border-radius:10px;
+  padding:14px;font-family:'SF Mono',Consolas,monospace;font-size:12.5px;
+  line-height:1.65;color:#cbd5e1;white-space:pre-wrap;word-break:break-word;
+  margin-bottom:12px;overflow-x:auto;max-height:420px;overflow-y:auto}
+.order-actions{display:flex;gap:8px;flex-wrap:wrap}
+.mini-select{background:#0f1420;border:1px solid var(--border);color:var(--text);
+  border-radius:8px;padding:6px 10px;font-family:inherit;font-size:12px;outline:none}
+
+.table-wrap{overflow-x:auto;border-radius:12px;border:1px solid var(--border)}
+table{width:100%;border-collapse:collapse;font-size:13px;min-width:600px}
+th,td{padding:11px 12px;text-align:left;border-bottom:1px solid var(--border);white-space:nowrap}
+th{background:#0f1420;color:var(--muted);font-weight:600;font-size:11px;
+  text-transform:uppercase;letter-spacing:.5px}
+tbody tr:last-child td{border-bottom:none}
+tbody tr:hover{background:#141a26}
+.thumb{width:44px;height:44px;object-fit:cover;border-radius:8px;border:1px solid var(--border);
+  cursor:pointer;transition:.15s}
+.thumb:hover{transform:scale(1.1);border-color:var(--accent)}
+.tx-bank{font-size:11px;color:#93c5fd;margin-top:4px;
+  font-family:'SF Mono',Consolas,monospace;display:flex;align-items:center;gap:4px}
+
+.badge{display:inline-block;font-size:11px;font-weight:700;padding:4px 9px;
+  border-radius:999px;text-transform:uppercase;letter-spacing:.4px}
+.badge.amber{background:rgba(245,158,11,.15);color:#fbbf24}
+.badge.blue{background:rgba(79,156,249,.15);color:#60a5fa}
+.badge.purple{background:rgba(139,92,246,.15);color:#a78bfa}
+.badge.green{background:rgba(16,185,129,.15);color:#34d399}
+.badge.red{background:rgba(239,68,68,.15);color:#f87171}
+
+.muted{color:var(--muted)}
+.empty{padding:28px;text-align:center;color:var(--muted);font-size:14px}
+.hint{font-size:12px;text-align:center;margin-top:14px}
+.amount-credit{color:#34d399;font-weight:700}
+.amount-debit{color:#f87171;font-weight:700}
+
+.modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.8);display:flex;
+  align-items:center;justify-content:center;z-index:10000;padding:20px;
+  backdrop-filter:blur(4px);animation:fadeIn .2s}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+.modal-box{background:var(--panel);border:1px solid var(--border);border-radius:16px;
+  padding:22px;max-width:560px;width:100%;max-height:90vh;overflow-y:auto;
+  animation:slideUp .25s}
+@keyframes slideUp{from{transform:translateY(20px);opacity:0}to{transform:translateY(0);opacity:1}}
+.modal-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}
+.modal-head h3{font-size:16px}
+.modal-img{max-width:100%;border-radius:10px;display:block;margin:0 auto}
+
+.toast{position:fixed;bottom:24px;left:50%;transform:translate(-50%,20px);
+  opacity:0;transition:.3s;background:#1e2534;border:1px solid var(--border);
+  color:var(--text);padding:12px 20px;border-radius:12px;font-size:14px;
+  font-weight:500;z-index:9999;box-shadow:0 10px 30px rgba(0,0,0,.4);max-width:90%}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.toast.success{border-color:var(--green)}
+.toast.error{border-color:var(--red)}
+
+.dash-shell{display:grid;grid-template-columns:250px 1fr;min-height:calc(100vh - 40px);
+  background:var(--light-bg);border-radius:16px;overflow:hidden;
+  box-shadow:0 20px 60px rgba(0,0,0,.55);color:var(--light-text)}
+@media(max-width:900px){.dash-shell{grid-template-columns:1fr}}
+
+.dash-sidebar{background:linear-gradient(180deg,#2b3347 0%,#1e2536 100%);
+  color:#cbd5e1;padding:26px 0;display:flex;flex-direction:column}
+.dash-profile{text-align:center;padding:0 16px 22px;border-bottom:1px solid rgba(255,255,255,.08)}
+.dash-avatar{width:92px;height:92px;border-radius:50%;margin:0 auto 12px;
+  background:linear-gradient(135deg,#f472b6,#c084fc);
+  display:flex;align-items:center;justify-content:center;
+  font-size:34px;font-weight:800;color:#fff;border:4px solid rgba(255,255,255,.15);
+  box-shadow:0 8px 24px rgba(192,132,252,.35)}
+.dash-profile h3{font-size:16px;color:#fff;font-weight:700;margin-bottom:4px}
+.dash-profile .role{font-size:11px;color:#93c5fd;text-transform:uppercase;letter-spacing:1px}
+.dash-divider{width:60%;height:2px;background:linear-gradient(90deg,transparent,#f472b6,transparent);margin:12px auto 0}
+
+.dash-nav{padding:14px 10px;flex:1;overflow-y:auto}
+.dash-nav-item{display:flex;align-items:center;gap:12px;padding:11px 14px;border-radius:10px;
+  font-size:13.5px;color:#b6c2d9;cursor:pointer;transition:.15s;margin-bottom:4px;
+  border:none;background:transparent;width:100%;text-align:left;font-family:inherit}
+.dash-nav-item:hover{background:rgba(255,255,255,.06);color:#fff}
+.dash-nav-item.active{background:#3b4a6b;color:#fff;font-weight:600;
+  box-shadow:inset 3px 0 0 #f472b6}
+.dash-nav-item .nav-icon{font-size:16px;width:22px;text-align:center}
+.dash-nav-item .nav-badge{margin-left:auto;background:#e91e63;color:#fff;font-size:10px;
+  font-weight:800;padding:2px 7px;border-radius:999px;min-width:20px;text-align:center}
+.dash-nav-item .nav-badge.green{background:#10b981}
+.dash-nav-item .nav-badge.amber{background:#f59e0b;color:#1e2534}
+
+.dash-main{padding:22px 26px;overflow-y:auto}
+.dash-topbar{display:flex;justify-content:space-between;align-items:center;margin-bottom:22px;
+  flex-wrap:wrap;gap:14px}
+.dash-topbar h1{font-size:22px;color:#2c3e50;font-weight:800;letter-spacing:-.3px}
+.dash-topbar .welcome{font-size:12.5px;color:var(--light-muted);margin-top:2px}
+.dash-search{display:flex;align-items:center;background:#fff;border:1px solid #dde3ec;
+  border-radius:10px;padding:8px 14px;min-width:240px;box-shadow:0 2px 8px rgba(0,0,0,.04)}
+.dash-search input{border:none;outline:none;background:transparent;font-family:inherit;
+  font-size:13px;color:#2c3e50;flex:1}
+.dash-search input::placeholder{color:#b0b8c7}
+
+.dash-row-1{display:grid;grid-template-columns:230px 1fr 280px;gap:18px;margin-bottom:18px}
+@media(max-width:1100px){.dash-row-1{grid-template-columns:1fr}}
+
+.dash-income-card{background:linear-gradient(160deg,#2b3347,#1e2536);color:#fff;
+  border-radius:14px;padding:18px;display:flex;flex-direction:column;
+  justify-content:space-between;box-shadow:0 10px 30px rgba(35,43,62,.35)}
+.dash-income-card .label{font-size:11px;color:#93c5fd;text-transform:uppercase;
+  letter-spacing:.6px;margin-bottom:4px}
+.dash-income-card .amount{font-size:26px;font-weight:800;letter-spacing:-.5px}
+.dash-income-list{margin-top:16px;font-size:11.5px;line-height:1.9;color:#a9b6cc}
+.dash-income-list .row{display:flex;justify-content:space-between}
+.dash-income-list .row .val{color:#fff;font-weight:700}
+.dash-income-list .total{border-top:1px solid rgba(255,255,255,.12);
+  padding-top:6px;margin-top:6px;color:#f472b6;font-weight:700}
+
+.dash-chart-card{background:#fff;border-radius:14px;padding:18px;
+  box-shadow:0 4px 16px rgba(0,0,0,.05)}
+.dash-chart-head{display:flex;justify-content:space-between;align-items:center;
+  margin-bottom:14px;flex-wrap:wrap;gap:8px}
+.pill-group{display:flex;gap:6px}
+.pill{font-size:11px;font-weight:700;padding:5px 12px;border-radius:999px;border:none;
+  cursor:pointer;background:#eef2f7;color:#7f8c8d;font-family:inherit;transition:.15s}
+.pill:hover{background:#e0e7f0}
+.pill.active{background:#2ecc71;color:#fff}
+.pill.active.pink{background:#e91e63;color:#fff}
+.chart-type-bar{display:flex;gap:6px}
+.chart-type-btn{font-size:11px;font-weight:600;padding:5px 10px;border-radius:8px;
+  border:1px solid #dde3ec;background:#fff;color:#5b6b7d;cursor:pointer;
+  font-family:inherit;transition:.15s}
+.chart-type-btn.active{background:#2b3347;color:#fff;border-color:#2b3347}
+.chart-wrap{position:relative;height:210px}
+#adminChart{width:100%;height:100%}
+
+.dash-calendar-card{background:#fff;border-radius:14px;padding:18px;
+  box-shadow:0 4px 16px rgba(0,0,0,.05)}
+.cal-header{background:linear-gradient(135deg,#2ecc71,#27ae60);color:#fff;
+  border-radius:10px;padding:10px 14px;text-align:center;font-weight:700;
+  font-size:13px;letter-spacing:.8px;margin-bottom:14px;
+  display:flex;justify-content:space-between;align-items:center}
+.cal-header button{background:transparent;border:none;color:#fff;cursor:pointer;
+  font-size:16px;padding:2px 8px;border-radius:6px}
+.cal-header button:hover{background:rgba(255,255,255,.2)}
+.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}
+.cal-day-name{font-size:10px;color:#95a5a6;font-weight:700;padding:4px 0}
+.cal-day{font-size:12px;padding:6px 0;border-radius:50%;color:#5b6b7d;cursor:pointer;
+  transition:.15s;position:relative}
+.cal-day:hover{background:#eef2f7}
+.cal-day.today{background:#3498db;color:#fff;font-weight:700}
+.cal-day.has-order{background:#f1c40f;color:#fff;font-weight:700}
+.cal-day.has-order.today{background:#e91e63}
+.cal-day.other-month{color:#d5dbe3}
+.cal-day .dot{position:absolute;bottom:2px;left:50%;transform:translateX(-50%);
+  width:4px;height:4px;border-radius:50%;background:#e74c3c}
+
+.dash-row-2{display:grid;grid-template-columns:1fr 1fr 320px;gap:18px}
+@media(max-width:1100px){.dash-row-2{grid-template-columns:1fr}}
+
+.dash-panel{background:#fff;border-radius:14px;padding:18px;
+  box-shadow:0 4px 16px rgba(0,0,0,.05)}
+.dash-panel-head{display:flex;justify-content:space-between;align-items:center;
+  margin-bottom:14px;gap:10px;flex-wrap:wrap}
+.dash-panel-head h3{font-size:14px;color:#2c3e50;font-weight:700}
+.dash-mini-search{display:flex;align-items:center;background:#f4f6f9;border-radius:8px;
+  padding:5px 10px;font-size:11.5px}
+.dash-mini-search input{border:none;outline:none;background:transparent;
+  font-family:inherit;font-size:11.5px;color:#2c3e50;width:110px}
+
+.dash-table{width:100%;border-collapse:collapse;font-size:12px;min-width:0}
+.dash-table th{background:transparent;color:#95a5a6;font-size:10.5px;
+  text-transform:uppercase;letter-spacing:.5px;padding:8px 6px;
+  border-bottom:1px solid #eef2f7;text-align:left}
+.dash-table td{padding:9px 6px;border-bottom:1px solid #f4f6f9;color:#5b6b7d;white-space:nowrap}
+.dash-table tr:last-child td{border-bottom:none}
+.dash-table tr:hover td{background:#fafbfd}
+.status-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+.status-dot.green{background:#2ecc71}
+.status-dot.amber{background:#f1c40f}
+.status-dot.blue{background:#3498db}
+.status-dot.red{background:#e74c3c}
+.status-dot.purple{background:#9b59b6}
+
+.contact-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.contact-item{display:flex;align-items:center;gap:10px;padding:8px;
+  border-radius:10px;background:#fafbfd;transition:.15s}
+.contact-item:hover{background:#eef2f7}
+.contact-avatar{width:38px;height:38px;border-radius:50%;display:flex;
+  align-items:center;justify-content:center;font-weight:800;color:#fff;
+  font-size:13px;flex-shrink:0}
+.contact-info{min-width:0}
+.contact-info .name{font-size:12px;font-weight:700;color:#2c3e50;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.contact-info .meta{font-size:10.5px;color:#95a5a6;margin-top:2px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.contact-info .saldo{font-size:11px;color:#27ae60;font-weight:700;margin-top:2px}
+
+.activity-list{display:flex;flex-direction:column;gap:14px;max-height:360px;overflow-y:auto}
+.activity-item{display:flex;gap:10px}
+.activity-avatar{width:34px;height:34px;border-radius:50%;flex-shrink:0;display:flex;
+  align-items:center;justify-content:center;font-size:14px;color:#fff}
+.activity-body{min-width:0;flex:1}
+.activity-body .who{font-size:12px;font-weight:700;color:#2c3e50}
+.activity-body .who span{font-weight:400;color:#95a5a6;font-size:11px}
+.activity-body .desc{font-size:11px;color:#7f8c8d;line-height:1.5;margin-top:2px}
+.activity-body .time{font-size:10px;color:#b0b8c7;margin-top:4px}
+.activity-pill{display:inline-block;margin-top:6px;font-size:10px;font-weight:700;
+  padding:3px 10px;border-radius:999px;background:#e91e63;color:#fff}
+.activity-pill.green{background:#2ecc71}
+.activity-pill.blue{background:#3498db}
+.activity-pill.amber{background:#f1c40f;color:#2c3e50}
+
+.admin-subpage{background:var(--panel);border:1px solid var(--border);
+  border-radius:16px;padding:22px}
+.admin-subpage h2{font-size:16px;margin-bottom:16px;color:var(--text)}
+
+.user-tabs{display:flex;gap:8px;margin-bottom:18px;flex-wrap:wrap}
+.user-tab{display:flex;align-items:center;gap:8px;padding:10px 18px;border-radius:10px;
+  border:1px solid var(--border);background:#0f1420;color:var(--muted);
+  cursor:pointer;font-family:inherit;font-size:13px;font-weight:600;transition:.15s}
+.user-tab:hover{color:var(--text);border-color:#3a4358}
+.user-tab.active{background:linear-gradient(135deg,#4f9cf9,#3b82f6);color:#fff;border-color:transparent}
+.user-tab .count{padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.15);
+  font-size:11px;font-weight:700}
+.user-tab:not(.active) .count{background:#1a2233;color:var(--muted)}
+
+.user-avatar{width:32px;height:32px;border-radius:50%;display:inline-flex;
+  align-items:center;justify-content:center;font-weight:800;color:#fff;
+  font-size:12px;margin-right:8px;flex-shrink:0}
+.user-avatar.pembeli{background:linear-gradient(135deg,#10b981,#059669)}
+.user-avatar.sales{background:linear-gradient(135deg,#4f9cf9,#3b82f6)}
+.user-avatar.pengirim{background:linear-gradient(135deg,#f59e0b,#d97706)}
+.user-avatar.admin{background:linear-gradient(135deg,#8b5cf6,#6d28d9)}
+.user-name-cell{display:flex;align-items:center}
+.pin-cell{font-family:'SF Mono',Consolas,monospace;font-size:12px;
+  background:#1a2233;padding:3px 9px;border-radius:6px;color:#93c5fd;
+  letter-spacing:1px}
+.stat-mini{display:flex;flex-direction:column;gap:2px;font-size:11.5px;line-height:1.4}
+.stat-mini .line{color:var(--muted)}
+.stat-mini .line b{color:var(--text);font-weight:700}
+.stat-mini .line.green b{color:#34d399}
+.stat-mini .line.amber b{color:#fbbf24}
+.stat-mini .line.blue b{color:#60a5fa}
+.action-btns{display:flex;gap:6px}
+.icon-btn{background:transparent;border:1px solid var(--border);color:var(--muted);
+  cursor:pointer;padding:6px 10px;border-radius:8px;font-size:12px;font-family:inherit;
+  transition:.15s;display:inline-flex;align-items:center;gap:4px}
+.icon-btn:hover{color:var(--text);border-color:#3a4358;background:#141a26}
+.icon-btn.edit:hover{color:#60a5fa;border-color:#4f9cf9}
+.icon-btn.del:hover{color:#f87171;border-color:#ef4444}
+
+.user-edit-modal .modal-box{max-width:460px}
+.role-pill{display:inline-flex;align-items:center;gap:6px;padding:5px 12px;
+  border-radius:999px;font-size:11px;font-weight:700;text-transform:uppercase;
+  letter-spacing:.5px}
+.role-pill.pembeli{background:rgba(16,185,129,.15);color:#34d399}
+.role-pill.sales{background:rgba(79,156,249,.15);color:#60a5fa}
+.role-pill.pengirim{background:rgba(245,158,11,.15);color:#fbbf24}
+.role-pill.admin{background:rgba(139,92,246,.15);color:#a78bfa}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="modalRoot"></div>
+
+<script>
+/* ============================================================
+   DEFAULT USERS
+============================================================ */
+const DEFAULT_USERS = [
+  { id:'admin', name:'AUFA',        role:'admin',    pin:'1234', phone:'62811000001' },
+  { id:'rina',  name:'Rina Sales',  role:'sales',    pin:'5555', phone:'62816000006' },
+  { id:'budi',  name:'Ahmad Ufuq',  role:'pembeli',  pin:'1111', phone:'62812000002' },
+  { id:'siti',  name:'Siti Aminah', role:'pembeli',  pin:'2222', phone:'62813000003' },
+  { id:'andi',  name:'Andi Wijaya', role:'pengirim', pin:'3333', phone:'62814000004' },
+  { id:'dewi',  name:'Dewi Lestari',role:'pengirim', pin:'4444', phone:'62815000005' },
+];
+
+const DEFAULT_BANKS = [
+  { id:'BANK-BCA',  bankName:'BCA',  bankAccount:'1234567890', bankHolder:'PT AUFA SEJAHTERA' },
+  { id:'BANK-BRI',  bankName:'BRI',  bankAccount:'9876543210', bankHolder:'PT AUFA SEJAHTERA' },
+  { id:'BANK-BSI',  bankName:'BSI',  bankAccount:'5555666677', bankHolder:'PT AUFA SEJAHTERA' },
+];
+
+let USERS = [];
+
+function loadUsers(){
+  try {
+    const raw = localStorage.getItem('idr_sar_users');
+    if (raw){ const list = JSON.parse(raw); if (Array.isArray(list) && list.length) return list; }
+  } catch {}
+  return JSON.parse(JSON.stringify(DEFAULT_USERS));
+}
+function saveUsers(list, bc=true){
+  USERS = list;
+  localStorage.setItem('idr_sar_users', JSON.stringify(list));
+  if (bc) channel.postMessage({ type:'users', users:list });
+  render();
+}
+
+const STATUS = {
+  pending:    { label:'Menunggu',    color:'amber'  },
+  processing: { label:'Diproses',    color:'blue'   },
+  sent:       { label:'Terkirim',    color:'purple' },
+  completed:  { label:'Selesai',     color:'green'  },
+  cancelled:  { label:'Dibatalkan',  color:'red'    },
+};
+
+const TRANSITIONS = {
+  pending:    ['processing', 'cancelled'],
+  processing: ['sent', 'cancelled'],
+  sent:       ['completed'],
+  completed:  [],
+  cancelled:  [],
+};
+
+const TX_STATUS = {
+  pending:  { label:'Menunggu',  color:'amber' },
+  approved: { label:'Disetujui', color:'green' },
+  rejected: { label:'Ditolak',   color:'red'   },
+};
+
+const TX_TYPE = {
+  deposit:       { label:'💰 Deposit',          color:'green'  },
+  order_payment: { label:'🛒 Pembayaran Order', color:'purple' },
+  adjustment:    { label:'⚙️ Penyesuaian',      color:'blue'   },
+  refund:        { label:'↩️ Refund',           color:'amber'  },
+};
+
+const TRANSFER_STATUS = ['mix','lunas','dp','belum','cicilan'];
+
+/* ============================================================
+   STATE
+============================================================ */
+let session          = null;
+let orders           = [];
+let transactions     = [];
+let settings         = { banks:[], commissionRate:1 };
+let auditLog         = [];
+let draftForm        = {};
+let depDraft         = { amount:'', method:'transfer', note:'', proof:null, selectedBankId:'' };
+let showDepositForm  = false;
+let adjDraft         = { buyerId:'', direction:'credit', amount:'', note:'' };
+let showAdjForm      = false;
+let modal            = null;
+let senderProofDraft = {};
+
+let adminTab         = 'dashboard';
+let chartType        = 'bar';
+let chartPeriod      = 'week';
+let calDate          = new Date();
+let searchOrders     = '';
+let searchContacts   = '';
+
+let userMgmtTab      = 'pembeli';
+let userMgmtSearch   = '';
+let userEditDraft    = null;
+
+let bankDraft        = null;  // { mode:'add'|'edit', id?, bankName, bankAccount, bankHolder }
+
+/* ============================================================
+   HELPER
+============================================================ */
+const $  = (s, r=document) => r.querySelector(s);
+const $$ = (s, r=document) => [...r.querySelectorAll(s)];
+
+const fmtNum = n => Number(n||0).toLocaleString('id-ID');
+const fmtIDR = n => 'Rp ' + fmtNum(n);
+const fmtSAR = n => Number(n||0).toLocaleString('id-ID',{minimumFractionDigits:2,maximumFractionDigits:2}) + ' SAR';
+const fmtDT  = t => t ? new Date(t).toLocaleString('id-ID',{dateStyle:'short',timeStyle:'short'}) : '—';
+
+function normalizePhone(p){
+  p = String(p||'').replace(/[^0-9]/g,'');
+  if (p.startsWith('0')) p = '62' + p.slice(1);
+  return p;
+}
+function waLink(phone, message){
+  const p = normalizePhone(phone);
+  if (!p) return '#';
+  return `https://wa.me/${p}?text=${encodeURIComponent(message)}`;
+}
+function esc(s){
+  return String(s).replace(/[&<>"']/g, c => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[c]));
+}
+function roleLabel(r){
+  return { admin:'Admin', sales:'Sales', pembeli:'Pembeli', pengirim:'Pengirim' }[r] || r;
+}
+function statusBadge(s){
+  const m = STATUS[s] || { label:s, color:'blue' };
+  return `<span class="badge ${m.color}">${m.label}</span>`;
+}
+function txStatusBadge(s){
+  const m = TX_STATUS[s] || { label:s, color:'blue' };
+  return `<span class="badge ${m.color}">${m.label}</span>`;
+}
+function todayStr(){
+  const d = new Date();
+  const m = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+  return `${d.getDate()} ${m[d.getMonth()]} ${d.getFullYear()}`;
+}
+function newTxId(){ return 'TX-' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2,5).toUpperCase(); }
+function newUserId(){ return 'U' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2,5).toUpperCase(); }
+function newBankId(){ return 'BANK-' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2,5).toUpperCase(); }
+
+/* ============================================================
+   AUDIT LOG
+============================================================ */
+function loadAudit(){ try { return JSON.parse(localStorage.getItem('idr_sar_audit') || '[]'); } catch { return []; } }
+function saveAudit(list){
+  auditLog = list.slice(0, 300);
+  localStorage.setItem('idr_sar_audit', JSON.stringify(auditLog));
+}
+function logAudit(action, details){
+  if (!session) return;
+  const entry = {
+    id: 'LOG-' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2,4).toUpperCase(),
+    action, details,
+    by: session.id, byName: session.name, byRole: session.role,
+    at: Date.now(),
+  };
+  saveAudit([entry, ...auditLog]);
+  channel.postMessage({ type:'audit', audit: auditLog });
+}
+
+/* ============================================================
+   PERMISSION GUARD
+============================================================ */
+function requireRole(...roles){
+  if (!session || !roles.includes(session.role)){
+    toast('⛔ Akses ditolak — hanya ' + roles.map(roleLabel).join(' / ') + ' yang dapat melakukan aksi ini', 'error');
+    return false;
+  }
+  return true;
+}
+function canTransition(from, to){
+  return (TRANSITIONS[from] || []).includes(to);
+}
+
+/* ============================================================
+   KOMPRES GAMBAR
+============================================================ */
+function compressImage(file, maxWidth=600, quality=0.65){
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = e => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let w = img.width, h = img.height;
+        if (w > maxWidth){ h = Math.round(h * maxWidth / w); w = maxWidth; }
+        canvas.width = w; canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        try { resolve(canvas.toDataURL('image/jpeg', quality)); }
+        catch(err){ reject(err); }
+      };
+      img.onerror = () => reject(new Error('Format gambar tidak valid'));
+      img.src = e.target.result;
+    };
+    reader.onerror = () => reject(new Error('Gagal baca file'));
+    reader.readAsDataURL(file);
+  });
+}
+
+/* ============================================================
+   TEMPLATE PESAN WA
+============================================================ */
+function buildBuyerMessage(o){
+  return [
+    'BISMILLAH ','',
+    `📅 TGL : ${o.date}`,
+    `👤 Customer: ${o.customer}`,
+    `💰 Nominal: ${fmtNum(o.nominal)}`,
+    `📍 Tujuan: ${o.tujuan} `,
+    `🧾 Reservasi : ${o.reservasi}`,
+    `💱 Kurs: ${fmtNum(o.kurs)} / SAR`,
+    `🚚 Ongkir: ${o.ongkir}`,
+    `💳 Status Transfer:${o.statusTransfer}`,
+    `👨‍💼 Sales: ${o.sales} `,
+    `🗒️Keterangan : ${o.keterangan}`,
+    '━━━━━━━━━━━━━',
+  ].join('\n');
+}
+function buildBuyerReply(o){
+  return [
+    '✅ KONFIRMASI PESANAN','',
+    `📅 TGL : ${o.date}`,
+    `👤 Customer: ${o.customer}`,
+    `💰 Nominal: ${fmtNum(o.nominal)}`,
+    `📍 Tujuan: ${o.tujuan}`,
+    `🧾 Reservasi : ${o.reservasi}`,
+    `💱 Kurs: ${fmtNum(o.kurs)} / SAR`,
+    `🚚 Ongkir: ${o.ongkir}`,
+    `💳 Status Transfer: ${o.statusTransfer}`,
+    `👨‍💼 Sales: ${o.sales}`,
+    `🗒️ Keterangan: ${o.keterangan}`,
+    '━━━━━━━━━━━━━','',
+    'Saya konfirmasi pesanan ini. Mohon segera diproses.',
+  ].join('\n');
+}
+function buildSenderMessage(o){
+  return [
+    '🚚 TUGAS PENGIRIMAN','',
+    `📅 TGL : ${o.date}`,
+    `👤 Penerima: ${o.customer}`,
+    `💰 Nominal: ${fmtNum(o.nominal)}`,
+    `📍 Tujuan: ${o.tujuan}`,
+    `🧾 Reservasi : ${o.reservasi}`,
+    `💱 Kurs: ${fmtNum(o.kurs)} / SAR`,
+    `🚚 Ongkir: ${o.ongkir}`,
+    `💳 Status Transfer: ${o.statusTransfer}`,
+    `👨‍💼 Sales: ${o.sales}`,
+    `🗒️ Keterangan: ${o.keterangan}`,
+    '━━━━━━━━━━━━━','',
+    'Mohon konfirmasi setelah pengiriman selesai.',
+  ].join('\n');
+}
+function buildSenderReply(o){
+  return [
+    '✅ KONFIRMASI PENGIRIMAN','',
+    `📅 TGL : ${o.date}`,
+    `👤 Penerima: ${o.customer}`,
+    `💰 Nominal: ${fmtNum(o.nominal)}`,
+    `📍 Tujuan: ${o.tujuan}`,
+    `🧾 Reservasi : ${o.reservasi}`,
+    `💱 Kurs: ${fmtNum(o.kurs)} / SAR`,
+    `🚚 Ongkir: ${o.ongkir}`,
+    `💳 Status Transfer: ${o.statusTransfer}`,
+    `👨‍💼 Sales: ${o.sales}`,
+    `🗒️ Keterangan: ${o.keterangan}`,
+    '━━━━━━━━━━━━━','',
+    'Pengiriman telah selesai. Mohon konfirmasi.',
+  ].join('\n');
+}
+
+/* ============================================================
+   STORAGE & REAL-TIME SYNC
+============================================================ */
+const channel = new BroadcastChannel('idr-sar');
+
+function loadOrders(){ try { return JSON.parse(localStorage.getItem('idr_sar_orders') || '[]'); } catch { return []; } }
+function loadTx(){ try { return JSON.parse(localStorage.getItem('idr_sar_tx') || '[]'); } catch { return []; } }
+
+/* Load settings + migrasi otomatis dari format lama (single bank) ke multi-bank */
+function loadSettings(){
+  try {
+    const raw = JSON.parse(localStorage.getItem('idr_sar_settings') || '{}');
+    if (!raw.banks && (raw.bankName || raw.bankAccount || raw.bankHolder)){
+      raw.banks = [{
+        id: newBankId(),
+        bankName: raw.bankName || '',
+        bankAccount: raw.bankAccount || '',
+        bankHolder: raw.bankHolder || '',
+      }];
+      delete raw.bankName;
+      delete raw.bankAccount;
+      delete raw.bankHolder;
+    }
+    if (!Array.isArray(raw.banks)) raw.banks = [];
+    if (raw.commissionRate === undefined) raw.commissionRate = 1;
+    return raw;
+  } catch { return { banks:[], commissionRate:1 }; }
+}
+
+function saveOrders(list, bc=true){
+  orders = list;
+  localStorage.setItem('idr_sar_orders', JSON.stringify(list));
+  if (bc) channel.postMessage({ type:'orders', orders:list });
+  render();
+}
+function saveTx(list, bc=true){
+  transactions = list;
+  localStorage.setItem('idr_sar_tx', JSON.stringify(list));
+  if (bc) channel.postMessage({ type:'tx', tx:list });
+  render();
+}
+function saveSettings(s, bc=true){
+  settings = s;
+  localStorage.setItem('idr_sar_settings', JSON.stringify(s));
+  if (bc) channel.postMessage({ type:'settings', settings:s });
+  render();
+}
+
+channel.onmessage = (e) => {
+  const m = e.data;
+  if (m.type === 'orders')   { orders = m.orders; render(); }
+  if (m.type === 'tx')       { transactions = m.tx; render(); }
+  if (m.type === 'settings') { settings = m.settings; render(); }
+  if (m.type === 'audit')    { auditLog = m.audit; if (session?.role === 'admin') render(); }
+  if (m.type === 'users')    { USERS = m.users; render(); }
+};
+window.addEventListener('storage', (e) => {
+  if (e.key === 'idr_sar_orders')   { try { orders = JSON.parse(e.newValue||'[]'); render(); } catch {} }
+  if (e.key === 'idr_sar_tx')       { try { transactions = JSON.parse(e.newValue||'[]'); render(); } catch {} }
+  if (e.key === 'idr_sar_settings') { try { settings = loadSettings(); render(); } catch {} }
+  if (e.key === 'idr_sar_audit')    { try { auditLog = JSON.parse(e.newValue||'[]'); if (session?.role === 'admin') render(); } catch {} }
+  if (e.key === 'idr_sar_users')    { try { USERS = JSON.parse(e.newValue||'[]'); render(); } catch {} }
+});
+
+/* ============================================================
+   SALDO & KOMPUTASI
+============================================================ */
+function getBalance(userId){
+  return transactions
+    .filter(t => t.userId === userId && t.status === 'approved')
+    .reduce((sum, t) => sum + (t.direction === 'credit' ? t.amount : -t.amount), 0);
+}
+function getPendingDeposits(userId){
+  return transactions.filter(t => t.userId === userId && t.type === 'deposit' && t.status === 'pending');
+}
+function computeEquivalent(o){
+  const nominal = Number(o.nominal) || 0;
+  const kurs    = Number(o.kurs) || 0;
+  if (!kurs) return { idr:0, sar:0 };
+  if (o.currency === 'IDR') return { idr: nominal, sar: nominal / kurs };
+  return { idr: nominal * kurs, sar: nominal };
+}
+
+/* ============================================================
+   MODAL
+============================================================ */
+function openModal(type, data){ modal = { type, data }; renderModal(); }
+function closeModal(){ modal = null; renderModal(); }
+
+function renderModal(){
+  const root = document.getElementById('modalRoot');
+  if (!root) return;
+  if (!modal){ root.innerHTML = ''; return; }
+
+  if (modal.type === 'view-image'){
+    root.innerHTML = `
+      <div class="modal-overlay" data-action="modal-backdrop">
+        <div class="modal-box">
+          <div class="modal-head">
+            <h3>${esc(modal.data.title || 'Bukti')}</h3>
+            <button class="btn ghost sm" data-action="close-modal">✕</button>
+          </div>
+          ${modal.data.meta ? `<p class="muted" style="font-size:12px;margin-bottom:10px">${esc(modal.data.meta)}</p>` : ''}
+          ${modal.data.bank ? `
+            <div class="bank-summary">
+              <div class="row"><span class="k">Bank Tujuan</span><span class="v">${esc(modal.data.bank.bankName)}</span></div>
+              <div class="row"><span class="k">No. Rekening</span><span class="v">${esc(modal.data.bank.bankAccount)}</span></div>
+              <div class="row"><span class="k">Atas Nama</span><span class="v">${esc(modal.data.bank.bankHolder)}</span></div>
+            </div>` : ''}
+          <img class="modal-img" src="${modal.data.src}" alt="bukti" />
+        </div>
+      </div>`;
+    return;
+  }
+
+  if (modal.type === 'sender-proof'){
+    const orderId = modal.data.orderId;
+    const order   = orders.find(o => o.id === orderId);
+    const draft   = senderProofDraft[orderId] || {};
+    root.innerHTML = `
+      <div class="modal-overlay" data-action="modal-backdrop">
+        <div class="modal-box">
+          <div class="modal-head">
+            <h3>📸 Bukti Penyerahan</h3>
+            <button class="btn ghost sm" data-action="close-modal">✕</button>
+          </div>
+          <p class="muted" style="font-size:12px;margin-bottom:14px">
+            Order <code>${orderId}</code> · Penerima: <b>${esc(order?.customer||'—')}</b>
+          </p>
+          <div class="field">
+            <label>Unggah Foto Bukti Uang Sudah Diserahkan *</label>
+            <label class="file-upload">
+              <input type="file" id="senderProofFile" accept="image/*" capture="environment" />
+              <div class="icon">📷</div>
+              <div class="text"><b>Klik untuk pilih foto</b><br>atau ambil langsung dari kamera</div>
+            </label>
+            ${draft.preview ? `
+              <div class="proof-preview">
+                <img src="${draft.preview}" alt="preview" />
+                <div class="caption">${esc(draft.filename || 'bukti.jpg')}</div>
+              </div>` : ''}
+          </div>
+          <div style="display:flex;gap:10px;margin-top:16px">
+            <button class="btn primary" data-action="confirm-sent" data-id="${orderId}"
+              ${!draft.preview ? 'disabled' : ''}>✓ Konfirmasi Terkirim</button>
+            <button class="btn ghost" data-action="close-modal">Batal</button>
+          </div>
+        </div>
+      </div>`;
+    return;
+  }
+
+  if (modal.type === 'user-edit'){
+    const d = modal.data;
+    const isEdit = d.mode === 'edit';
+    root.innerHTML = `
+      <div class="modal-overlay user-edit-modal" data-action="modal-backdrop">
+        <div class="modal-box">
+          <div class="modal-head">
+            <h3>${isEdit ? '✏️ Edit' : '➕ Tambah'} ${roleLabel(d.role)}</h3>
+            <button class="btn ghost sm" data-action="close-modal">✕</button>
+          </div>
+          <div style="margin-bottom:14px">
+            <span class="role-pill ${d.role}">${roleLabel(d.role)}</span>
+          </div>
+          <div class="field">
+            <label>Nama Lengkap *</label>
+            <input id="ueName" type="text" value="${esc(d.name||'')}" placeholder="Nama lengkap" />
+          </div>
+          <div class="field">
+            <label>No. WhatsApp *</label>
+            <input id="uePhone" type="text" value="${esc(d.phone||'')}" placeholder="08xxxxxxxxxx" />
+          </div>
+          <div class="field">
+            <label>PIN (4 digit) *</label>
+            <input id="uePin" type="text" maxlength="4" value="${esc(d.pin||'')}" placeholder="1234" />
+          </div>
+          <div style="display:flex;gap:10px;margin-top:20px">
+            <button class="btn primary" data-action="user-save">💾 Simpan</button>
+            <button class="btn ghost" data-action="close-modal">Batal</button>
+          </div>
+        </div>
+      </div>`;
+    return;
+  }
+}
+
+/* ============================================================
+   RENDER UTAMA
+============================================================ */
+function render(){
+  const app = $('#app');
+  if (!session){ app.innerHTML = loginView(); renderModal(); return; }
+
+  if (session.role === 'admin'){
+    app.innerHTML = adminDashboardShell();
+    renderModal();
+    if (adminTab === 'dashboard') setTimeout(drawAdminChart, 30);
+    return;
+  }
+
+  let body = '';
+  if (session.role === 'sales')         body = salesView();
+  else if (session.role === 'pembeli')  body = buyerView();
+  else if (session.role === 'pengirim') body = senderView();
+  app.innerHTML = headerView() + body;
+  renderModal();
+}
+
+function loginView(){
+  return `
+  <div class="login-wrap">
+    <div class="login-card">
+      <div class="logo">💱</div>
+      <h1>IDR → SAR</h1>
+      <p class="muted">Sistem penukaran Rupiah ke Riyal Saudi<br>real-time via WhatsApp</p>
+      <div class="field">
+        <label>Pilih Akun</label>
+        <select id="loginUser">
+          <option value="">— Pilih pengguna —</option>
+          ${USERS.map(u => `<option value="${u.id}">${esc(u.name)} (${roleLabel(u.role)})</option>`).join('')}
+        </select>
+      </div>
+      <div class="field">
+        <label>PIN</label>
+        <input id="loginPin" type="password" placeholder="Masukkan PIN" />
+      </div>
+      <button class="btn primary block" data-action="login">Masuk</button>
+      <p class="hint muted">Demo PIN → admin: 1234 · sales: 5555 · pembeli: 1111 · pengirim: 3333</p>
+    </div>
+  </div>`;
+}
+
+function headerView(){
+  return `
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo-sm">💱</span>
+      <div>
+        <div class="brand-name">IDR → SAR</div>
+        <div class="brand-sub">Rupiah ⇄ Riyal Saudi</div>
+      </div>
+    </div>
+    <div class="top-right">
+      <span class="live-dot"></span>
+      <span class="live-text">Live</span>
+      <span class="role-badge ${session.role}">${roleLabel(session.role)}</span>
+      <span class="user-name">${esc(session.name)}</span>
+      <button class="btn ghost sm" data-action="logout">Keluar</button>
+    </div>
+  </header>`;
+}
+
+/* ============================================================
+   ADMIN DASHBOARD SHELL
+============================================================ */
+function adminDashboardShell(){
+  return `
+  <div class="dash-shell">
+    <aside class="dash-sidebar">
+      <div class="dash-profile">
+        <div class="dash-avatar">${esc((session.name||'A').charAt(0).toUpperCase())}</div>
+        <h3>${esc(session.name)}</h3>
+        <div class="role">${roleLabel(session.role)}</div>
+        <div class="dash-divider"></div>
+      </div>
+      <nav class="dash-nav">
+        ${navItem('dashboard','📊','Dashboard', adminTab==='dashboard')}
+        ${navItem('orders','📦','Pesanan', adminTab==='orders', orders.filter(o=>o.status==='pending').length)}
+        ${navItem('transactions','💰','Transaksi & Deposit', adminTab==='transactions', transactions.filter(t=>t.type==='deposit'&&t.status==='pending').length, 'amber')}
+        ${navItem('sales','📈','Sales & Komisi', adminTab==='sales')}
+        ${navItem('users','👥','Manajemen Pengguna', adminTab==='users')}
+        ${navItem('audit','🔒','Log Audit', adminTab==='audit')}
+        ${navItem('settings','⚙️','Global Setting', adminTab==='settings')}
+        <button class="dash-nav-item" data-action="logout" style="margin-top:14px;color:#fda4af">
+          <span class="nav-icon">🚪</span> Keluar
+        </button>
+      </nav>
+    </aside>
+    <main class="dash-main">
+      ${adminTab === 'dashboard' ? renderAdminDashboardMain() : renderAdminSubpage()}
+    </main>
+  </div>`;
+}
+
+function navItem(tab, icon, label, active, badgeCount=0, badgeClass=''){
+  return `
+    <button class="dash-nav-item ${active?'active':''}" data-action="admin-tab" data-tab="${tab}">
+      <span class="nav-icon">${icon}</span> ${label}
+      ${badgeCount > 0 ? `<span class="nav-badge ${badgeClass}">${badgeCount}</span>` : ''}
+    </button>`;
+}
+
+/* ============================================================
+   ADMIN DASHBOARD MAIN
+============================================================ */
+function renderAdminDashboardMain(){
+  const all = orders;
+  const totalVolumeIdr = all.filter(o=>o.status!=='cancelled')
+    .reduce((s,o)=>s+computeEquivalent(o).idr, 0);
+  const completedOrders = all.filter(o=>o.status==='completed').length;
+  const pendingOrders   = all.filter(o=>o.status==='pending').length;
+  const processingOrders= all.filter(o=>o.status==='processing').length;
+  const sentOrders      = all.filter(o=>o.status==='sent').length;
+  const cancelledOrders = all.filter(o=>o.status==='cancelled').length;
+  const salesCount      = USERS.filter(u=>u.role==='sales').length;
+
+  const buyers = USERS.filter(u=>u.role==='pembeli');
+
+  const filteredOrders = all
+    .filter(o => !searchOrders || o.customer.toLowerCase().includes(searchOrders.toLowerCase()) || o.id.toLowerCase().includes(searchOrders.toLowerCase()))
+    .sort((a,b)=>b.createdAt-a.createdAt)
+    .slice(0, 7);
+
+  const filteredContacts = buyers
+    .filter(u => !searchContacts || u.name.toLowerCase().includes(searchContacts.toLowerCase()) || u.phone.includes(searchContacts));
+
+  return `
+  <div class="dash-topbar">
+    <div>
+      <h1>DASHBOARD</h1>
+      <div class="welcome">welcome back, ${esc(session.name)}</div>
+    </div>
+    <div class="dash-search">
+      <input type="text" placeholder="Search..." id="globalSearch" value="${esc(searchOrders)}" />
+      <span>🔍</span>
+    </div>
+  </div>
+
+  <div class="dash-row-1">
+    <div class="dash-income-card">
+      <div>
+        <div class="label">Total Volume (IDR)</div>
+        <div class="amount">${fmtIDR(totalVolumeIdr)}</div>
+      </div>
+      <div class="dash-income-list">
+        <div class="row"><span>Order Selesai</span><span class="val">${completedOrders}</span></div>
+        <div class="row"><span>Order Terkirim</span><span class="val">${sentOrders}</span></div>
+        <div class="row"><span>Order Diproses</span><span class="val">${processingOrders}</span></div>
+        <div class="row"><span>Order Pending</span><span class="val">${pendingOrders}</span></div>
+        <div class="row"><span>Dibatalkan</span><span class="val">${cancelledOrders}</span></div>
+        <div class="row total"><span>Sales Aktif</span><span class="val">${salesCount}</span></div>
+      </div>
+    </div>
+
+    <div class="dash-chart-card">
+      <div class="dash-chart-head">
+        <div class="pill-group">
+          <button class="pill ${chartPeriod==='week'?'active':''}" data-action="chart-period" data-period="week">Mingguan</button>
+          <button class="pill pink ${chartPeriod==='month'?'active':''}" data-action="chart-period" data-period="month">Bulanan</button>
+        </div>
+        <div class="chart-type-bar">
+          <button class="chart-type-btn ${chartType==='bar'?'active':''}" data-action="chart-type" data-type="bar">Bar</button>
+          <button class="chart-type-btn ${chartType==='line'?'active':''}" data-action="chart-type" data-type="line">Line</button>
+          <button class="chart-type-btn ${chartType==='area'?'active':''}" data-action="chart-type" data-type="area">Area</button>
+          <button class="chart-type-btn ${chartType==='donut'?'active':''}" data-action="chart-type" data-type="donut">Donut</button>
+        </div>
+      </div>
+      <div class="chart-wrap"><canvas id="adminChart"></canvas></div>
+    </div>
+
+    ${renderCalendarWidget()}
+  </div>
+
+  <div class="dash-row-2">
+    <div class="dash-panel">
+      <div class="dash-panel-head">
+        <h3>recent orders</h3>
+        <div class="dash-mini-search">
+          <input type="text" placeholder="Search order" id="orderSearchInput" value="${esc(searchOrders)}" />
+          <span>🔍</span>
+        </div>
+      </div>
+      <div style="overflow-x:auto">
+        <table class="dash-table">
+          <thead>
+            <tr><th>Client</th><th>Order Number</th><th>Date Order</th><th>Status</th></tr>
+          </thead>
+          <tbody>
+            ${filteredOrders.length ? filteredOrders.map(o => {
+              const dotColor = o.status==='completed'?'green':o.status==='sent'?'purple':o.status==='processing'?'blue':o.status==='pending'?'amber':'red';
+              return `<tr>
+                <td>${esc(o.customer)}</td>
+                <td><code style="color:#3498db">${o.id}</code></td>
+                <td>${esc(o.date)}</td>
+                <td><span class="status-dot ${dotColor}"></span>${STATUS[o.status].label}</td>
+              </tr>`;
+            }).join('') : `<tr><td colspan="4" class="empty">Belum ada order.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="dash-panel">
+      <div class="dash-panel-head">
+        <h3>contacts (pembeli)</h3>
+        <div class="dash-mini-search">
+          <input type="text" placeholder="Search contact" id="contactSearchInput" value="${esc(searchContacts)}" />
+          <span>🔍</span>
+        </div>
+      </div>
+      <div class="contact-grid">
+        ${filteredContacts.length ? filteredContacts.map((u,i) => {
+          const colors = ['#f472b6','#a78bfa','#fb923c','#38bdf8'];
+          const saldo = getBalance(u.id);
+          return `<div class="contact-item">
+            <div class="contact-avatar" style="background:${colors[i%colors.length]}">${esc(u.name.charAt(0))}</div>
+            <div class="contact-info">
+              <div class="name">${esc(u.name)}</div>
+              <div class="meta">${esc(u.phone)}</div>
+              <div class="saldo">${fmtIDR(saldo)}</div>
+            </div>
+          </div>`;
+        }).join('') : `<div class="empty" style="grid-column:1/-1">Tidak ada kontak.</div>`}
+      </div>
+    </div>
+
+    <div class="dash-panel">
+      <div class="dash-panel-head">
+        <h3>recent activity</h3>
+      </div>
+      <div class="activity-list">
+        ${auditLog.length ? auditLog.slice(0,6).map(l => {
+          const color = l.byRole==='admin'?'#a78bfa':l.byRole==='sales'?'#38bdf8':l.byRole==='pengirim'?'#fbbf24':'#34d399';
+          const pillClass = l.byRole==='admin'?'':l.byRole==='sales'?'blue':l.byRole==='pengirim'?'amber':'green';
+          return `<div class="activity-item">
+            <div class="activity-avatar" style="background:${color}">${esc(l.byName.charAt(0))}</div>
+            <div class="activity-body">
+              <div class="who">${esc(l.byName)} <span>· ${roleLabel(l.byRole)}</span></div>
+              <div class="desc"><b>${esc(l.action)}</b> — ${esc(l.details)}</div>
+              <div class="time">${fmtDT(l.at)}</div>
+              <span class="activity-pill ${pillClass}">${roleLabel(l.byRole)}</span>
+            </div>
+          </div>`;
+        }).join('') : `<div class="empty">Belum ada aktivitas.</div>`}
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderCalendarWidget(){
+  const year  = calDate.getFullYear();
+  const month = calDate.getMonth();
+  const firstDay = new Date(year, month, 1).getDay();
+  const daysInMonth = new Date(year, month+1, 0).getDate();
+  const monthNames = ['JANUARI','FEBRUARI','MARET','APRIL','MEI','JUNI',
+                      'JULI','AGUSTUS','SEPTEMBER','OKTOBER','NOVEMBER','DESEMBER'];
+  const dayNames = ['MIN','SEN','SEL','RAB','KAM','JUM','SAB'];
+
+  const orderDates = new Set();
+  orders.forEach(o => {
+    const t = o.createdAt ? new Date(o.createdAt) : new Date();
+    if (t.getFullYear() === year && t.getMonth() === month) orderDates.add(t.getDate());
+  });
+  const today = new Date();
+  const isThisMonth = today.getFullYear() === year && today.getMonth() === month;
+
+  let cells = '';
+  for (let i=0; i<firstDay; i++) cells += `<div class="cal-day other-month"></div>`;
+  for (let d=1; d<=daysInMonth; d++){
+    const isToday = isThisMonth && today.getDate() === d;
+    const hasOrder = orderDates.has(d);
+    let cls = 'cal-day';
+    if (isToday) cls += ' today';
+    else if (hasOrder) cls += ' has-order';
+    cells += `<div class="${cls}">${d}${hasOrder && !isToday ? '<span class="dot"></span>' : ''}</div>`;
+  }
+
+  return `
+  <div class="dash-calendar-card">
+    <div class="cal-header">
+      <button data-action="cal-prev">‹</button>
+      <span>${monthNames[month]} ${year}</span>
+      <button data-action="cal-next">›</button>
+    </div>
+    <div class="cal-grid">
+      ${dayNames.map(d => `<div class="cal-day-name">${d}</div>`).join('')}
+      ${cells}
+    </div>
+  </div>`;
+}
+
+/* ============================================================
+   CHART RENDERER
+============================================================ */
+function getChartData(){
+  const now = new Date();
+  const labels = [];
+  const values = [];
+
+  if (chartPeriod === 'week'){
+    for (let i=3; i>=0; i--){
+      const start = new Date(now);
+      start.setDate(now.getDate() - (i*7 + 6));
+      start.setHours(0,0,0,0);
+      const end = new Date(now);
+      end.setDate(now.getDate() - i*7);
+      end.setHours(23,59,59,999);
+      const sum = orders
+        .filter(o => o.createdAt >= start.getTime() && o.createdAt <= end.getTime() && o.status !== 'cancelled')
+        .reduce((s,o) => s + computeEquivalent(o).idr, 0);
+      labels.push('Minggu ' + (4-i));
+      values.push(sum);
+    }
+  } else {
+    const monthNames = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+    for (let i=5; i>=0; i--){
+      const d = new Date(now.getFullYear(), now.getMonth()-i, 1);
+      const start = d.getTime();
+      const end = new Date(d.getFullYear(), d.getMonth()+1, 0, 23,59,59,999).getTime();
+      const sum = orders
+        .filter(o => o.createdAt >= start && o.createdAt <= end && o.status !== 'cancelled')
+        .reduce((s,o) => s + computeEquivalent(o).idr, 0);
+      labels.push(monthNames[d.getMonth()]);
+      values.push(sum);
+    }
+  }
+  return { labels, values };
+}
+
+function drawAdminChart(){
+  const canvas = document.getElementById('adminChart');
+  if (!canvas) return;
+  const parent = canvas.parentElement;
+  const dpr = window.devicePixelRatio || 1;
+  const w = parent.clientWidth || 500;
+  const h = parent.clientHeight || 210;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  canvas.style.width = w + 'px';
+  canvas.style.height = h + 'px';
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+
+  const { labels, values } = getChartData();
+  const maxVal = Math.max(...values, 1);
+  const pad = 28;
+  ctx.clearRect(0, 0, w, h);
+  const palette = ['#f1c40f','#2ecc71','#e91e63','#3498db','#1abc9c','#9b59b6'];
+
+  if (chartType === 'donut'){
+    const total = values.reduce((a,b)=>a+b,0);
+    const cx = w/2, cy = h/2;
+    const radius = Math.min(w,h)/2 - 18;
+    let startAngle = -Math.PI/2;
+    if (total === 0){
+      ctx.fillStyle = '#eef2f7';
+      ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx, cy, radius*0.6, 0, Math.PI*2); ctx.fillStyle='#fff'; ctx.fill();
+      ctx.fillStyle = '#95a5a6'; ctx.font = '12px Segoe UI'; ctx.textAlign = 'center';
+      ctx.fillText('Belum ada data', cx, cy+4);
+      return;
+    }
+    values.forEach((v,i) => {
+      const angle = (v / total) * Math.PI * 2;
+      ctx.beginPath(); ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, radius, startAngle, startAngle + angle);
+      ctx.closePath(); ctx.fillStyle = palette[i % palette.length]; ctx.fill();
+      startAngle += angle;
+    });
+    ctx.beginPath(); ctx.arc(cx, cy, radius*0.6, 0, Math.PI*2);
+    ctx.fillStyle = '#fff'; ctx.fill();
+    ctx.fillStyle = '#2c3e50'; ctx.font = 'bold 13px Segoe UI'; ctx.textAlign = 'center';
+    ctx.fillText('Total', cx, cy - 4);
+    ctx.font = 'bold 11px Segoe UI'; ctx.fillStyle = '#27ae60';
+    ctx.fillText(fmtIDR(total), cx, cy + 12);
+    return;
+  }
+
+  ctx.strokeStyle = '#eef2f7'; ctx.lineWidth = 1;
+  for (let i=0; i<=4; i++){
+    const y = pad + (h - pad*2) * (i/4);
+    ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(w-pad, y); ctx.stroke();
+  }
+
+  const chartW = w - pad*2;
+  const chartH = h - pad*2;
+  const step = chartW / values.length;
+  const barW = Math.min(28, step * 0.45);
+
+  if (chartType === 'bar'){
+    values.forEach((v,i) => {
+      const barH = (v / maxVal) * chartH;
+      const x = pad + step*i + (step - barW)/2;
+      const y = h - pad - barH;
+      ctx.fillStyle = palette[i % palette.length];
+      ctx.beginPath();
+      const r = 4;
+      ctx.moveTo(x, h-pad); ctx.lineTo(x, y+r);
+      ctx.quadraticCurveTo(x, y, x+r, y);
+      ctx.lineTo(x+barW-r, y);
+      ctx.quadraticCurveTo(x+barW, y, x+barW, y+r);
+      ctx.lineTo(x+barW, h-pad); ctx.closePath(); ctx.fill();
+    });
+  } else {
+    const points = values.map((v,i) => ({
+      x: pad + step*i + step/2,
+      y: h - pad - (v / maxVal) * chartH, v
+    }));
+    if (chartType === 'area'){
+      ctx.beginPath();
+      ctx.moveTo(points[0].x, h-pad);
+      points.forEach(p => ctx.lineTo(p.x, p.y));
+      ctx.lineTo(points[points.length-1].x, h-pad);
+      ctx.closePath();
+      const grad = ctx.createLinearGradient(0, pad, 0, h-pad);
+      grad.addColorStop(0, 'rgba(79,156,249,0.45)');
+      grad.addColorStop(1, 'rgba(79,156,249,0.02)');
+      ctx.fillStyle = grad; ctx.fill();
+    }
+    ctx.beginPath();
+    points.forEach((p,i) => i===0 ? ctx.moveTo(p.x,p.y) : ctx.lineTo(p.x,p.y));
+    ctx.strokeStyle = '#3498db'; ctx.lineWidth = 3; ctx.stroke();
+    points.forEach(p => {
+      ctx.beginPath(); ctx.arc(p.x, p.y, 5, 0, Math.PI*2);
+      ctx.fillStyle = '#fff'; ctx.fill();
+      ctx.strokeStyle = '#3498db'; ctx.lineWidth = 2.5; ctx.stroke();
+    });
+  }
+
+  ctx.fillStyle = '#95a5a6'; ctx.font = '10.5px Segoe UI'; ctx.textAlign = 'center';
+  labels.forEach((l,i) => {
+    ctx.fillText(l, pad + step*i + step/2, h - 8);
+  });
+}
+
+/* ============================================================
+   ADMIN SUBPAGES
+============================================================ */
+function renderAdminSubpage(){
+  let inner = '';
+  if (adminTab === 'orders')         inner = adminSubOrders();
+  else if (adminTab === 'transactions') inner = adminSubTransactions();
+  else if (adminTab === 'sales')     inner = adminSubSales();
+  else if (adminTab === 'users')     inner = adminSubUsers();
+  else if (adminTab === 'audit')     inner = adminSubAudit();
+  else if (adminTab === 'settings')  inner = adminSubSettings();
+
+  return `
+  <div class="dash-topbar">
+    <div>
+      <h1>${adminTabTitle()}</h1>
+      <div class="welcome">Kelola data sistem penukaran real-time</div>
+    </div>
+    <button class="btn ghost sm" data-action="logout">Keluar</button>
+  </div>
+  <div class="admin-subpage">${inner}</div>`;
+}
+function adminTabTitle(){
+  return { orders:'PESANAN', transactions:'TRANSAKSI & DEPOSIT',
+           sales:'SALES & KOMISI', users:'MANAJEMEN PENGGUNA',
+           audit:'LOG AUDIT', settings:'GLOBAL SETTING' }[adminTab];
+}
+
+/* ============================================================
+   GLOBAL SETTING — MULTI REKENING BANK
+============================================================ */
+function adminSubSettings(){
+  const banks = settings.banks || [];
+  return `
+  <div class="card" style="border-color:#10b981">
+    <div class="card-head">
+      <h2>🏦 Rekening Penerima Deposit (${banks.length})</h2>
+      ${!bankDraft ? `<button class="btn green sm" data-action="bank-add">➕ Tambah Rekening</button>` : ''}
+    </div>
+    <p class="muted" style="font-size:12px;margin-bottom:14px">
+      Tambahkan satu atau lebih rekening bank. Pembeli akan memilih rekening tujuan transfer saat
+      mengajukan deposit, dan pilihan tersebut akan tercatat otomatis di verifikasi admin.
+    </p>
+
+    ${bankDraft ? renderBankForm() : ''}
+
+    ${banks.length ? `
+      <div class="bank-list">
+        ${banks.map(b => renderBankCard(b)).join('')}
+      </div>
+    ` : `<div class="empty">Belum ada rekening. Klik "➕ Tambah Rekening" untuk membuat.</div>`}
+  </div>
+
+  <div class="card" style="border-color:#4f9cf9">
+    <h2>⚙️ Konfigurasi Lain</h2>
+    <div class="field" style="max-width:280px">
+      <label>Komisi Sales (%)</label>
+      <input id="setCommissionRate" type="number" value="${settings.commissionRate||1}" step="0.1" min="0" max="10" />
+    </div>
+    <button class="btn primary" data-action="save-commission">💾 Simpan Komisi</button>
+  </div>`;
+}
+
+function renderBankForm(){
+  const d = bankDraft;
+  return `
+  <div class="bank-form">
+    <h3>${d.mode === 'add' ? '➕ Tambah Rekening Baru' : '✏️ Edit Rekening'}</h3>
+    <div class="form-grid">
+      <div class="field">
+        <label>Nama Bank *</label>
+        <input id="bankName" type="text" value="${esc(d.bankName||'')}" placeholder="BCA / BRI / Mandiri / BSI" />
+      </div>
+      <div class="field">
+        <label>No. Rekening *</label>
+        <input id="bankAccount" type="text" value="${esc(d.bankAccount||'')}" placeholder="1234567890" />
+      </div>
+      <div class="field">
+        <label>Atas Nama *</label>
+        <input id="bankHolder" type="text" value="${esc(d.bankHolder||'')}" placeholder="Nama pemilik rekening" />
+      </div>
+    </div>
+    <div style="display:flex;gap:10px;margin-top:8px">
+      <button class="btn primary" data-action="bank-save">💾 Simpan</button>
+      <button class="btn ghost" data-action="bank-cancel">Batal</button>
+    </div>
+  </div>`;
+}
+
+function renderBankCard(b){
+  const pendingUsed = transactions.filter(t =>
+    t.type === 'deposit' && t.status === 'pending' && t.bank && t.bank.id === b.id
+  ).length;
+  return `
+  <div class="bank-card">
+    <div class="bank-details">
+      <div class="bank-title">
+        <span class="bank-icon">🏦</span> ${esc(b.bankName)}
+        ${pendingUsed ? `<span class="badge amber">${pendingUsed} deposit pending</span>` : ''}
+      </div>
+      <div class="bank-row">No. Rekening: <b>${esc(b.bankAccount)}</b></div>
+      <div class="bank-row">Atas Nama: <b>${esc(b.bankHolder)}</b></div>
+    </div>
+    <div class="bank-card-actions">
+      <button class="icon-btn edit" data-action="bank-edit" data-id="${b.id}">✏️ Edit</button>
+      <button class="icon-btn del" data-action="bank-delete" data-id="${b.id}">🗑️ Hapus</button>
+    </div>
+  </div>`;
+}
+
+/* ============================================================
+   MANAJEMEN PENGGUNA
+============================================================ */
+function adminSubUsers(){
+  const counts = {
+    pembeli:  USERS.filter(u => u.role === 'pembeli').length,
+    sales:    USERS.filter(u => u.role === 'sales').length,
+    pengirim: USERS.filter(u => u.role === 'pengirim').length,
+  };
+  return `
+  <div class="user-tabs">
+    ${userTab('pembeli', '📱 Pembeli', counts.pembeli)}
+    ${userTab('sales', '💼 Sales', counts.sales)}
+    ${userTab('pengirim', '🚚 Pengirim / Kurir', counts.pengirim)}
+  </div>
+  <div class="card-head">
+    <h2 style="margin:0">${userMgmtTabTitle()} (${counts[userMgmtTab]})</h2>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <input type="text" id="userMgmtSearch" value="${esc(userMgmtSearch)}"
+        placeholder="Cari nama / no. WA…"
+        style="padding:8px 12px;border-radius:10px;border:1px solid var(--border);
+               background:#0f1420;color:var(--text);font-family:inherit;font-size:12px;outline:none;min-width:200px" />
+      <button class="btn primary sm" data-action="user-add">➕ Tambah ${roleLabel(userMgmtTab)}</button>
+    </div>
+  </div>
+  ${renderUserTable()}`;
+}
+function userTab(role, label, count){
+  return `<button class="user-tab ${userMgmtTab===role?'active':''}" data-action="user-tab" data-role="${role}">
+    ${label} <span class="count">${count}</span></button>`;
+}
+function userMgmtTabTitle(){
+  return { pembeli:'Daftar Pembeli', sales:'Daftar Sales',
+           pengirim:'Daftar Pengirim / Kurir' }[userMgmtTab];
+}
+function renderUserTable(){
+  const list = USERS
+    .filter(u => u.role === userMgmtTab)
+    .filter(u => !userMgmtSearch ||
+      u.name.toLowerCase().includes(userMgmtSearch.toLowerCase()) ||
+      normalizePhone(u.phone).includes(normalizePhone(userMgmtSearch)));
+  if (!list.length) return `<div class="empty">Belum ada ${roleLabel(userMgmtTab)}.</div>`;
+  return `
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Pengguna</th><th>No. WhatsApp</th><th>PIN</th><th>Statistik</th><th>Aksi</th></tr></thead>
+      <tbody>${list.map(u => renderUserRow(u)).join('')}</tbody>
+    </table>
+  </div>`;
+}
+function renderUserRow(u){
+  const stats = userStats(u);
+  return `
+  <tr>
+    <td><div class="user-name-cell">
+      <div class="user-avatar ${u.role}">${esc(u.name.charAt(0).toUpperCase())}</div>
+      <div><div style="font-weight:600">${esc(u.name)}</div>
+      <div class="muted" style="font-size:11px">ID: ${esc(u.id)}</div></div>
+    </div></td>
+    <td>${esc(u.phone)}</td>
+    <td><span class="pin-cell">${esc(u.pin)}</span></td>
+    <td><div class="stat-mini">
+      ${stats.map(s => `<div class="line ${s.class||''}">${s.label}: <b>${s.value}</b></div>`).join('')}
+    </div></td>
+    <td><div class="action-btns">
+      <button class="icon-btn edit" data-action="user-edit" data-id="${u.id}">✏️ Edit</button>
+      <button class="icon-btn del" data-action="user-delete" data-id="${u.id}">🗑️ Hapus</button>
+    </div></td>
+  </tr>`;
+}
+function userStats(u){
+  if (u.role === 'pembeli'){
+    const myOrders = orders.filter(o => o.buyerId === u.id || normalizePhone(o.buyerPhone) === normalizePhone(u.phone));
+    const saldo = getBalance(u.id);
+    const pending = getPendingDeposits(u.id).length;
+    return [
+      { label:'Total Order', value: myOrders.length },
+      { label:'Selesai', value: myOrders.filter(o=>o.status==='completed').length, class:'green' },
+      { label:'Saldo', value: fmtIDR(saldo), class:'green' },
+      ...(pending ? [{ label:'Deposit Pending', value: pending, class:'amber' }] : []),
+    ];
+  }
+  if (u.role === 'sales'){
+    const myOrders = orders.filter(o => o.salesId === u.id);
+    const volumeIdr = myOrders.filter(o=>o.status==='completed')
+      .reduce((s,o)=>s+computeEquivalent(o).idr, 0);
+    const comm = volumeIdr * (settings.commissionRate || 1) / 100;
+    return [
+      { label:'Total Order', value: myOrders.length },
+      { label:'Selesai', value: myOrders.filter(o=>o.status==='completed').length, class:'green' },
+      { label:'Volume IDR', value: fmtIDR(volumeIdr), class:'blue' },
+      { label:'Komisi', value: fmtIDR(comm), class:'amber' },
+    ];
+  }
+  if (u.role === 'pengirim'){
+    const myOrders = orders.filter(o => o.senderId === u.id);
+    return [
+      { label:'Total Tugas', value: myOrders.length },
+      { label:'Diproses', value: myOrders.filter(o=>o.status==='processing').length, class:'blue' },
+      { label:'Terkirim', value: myOrders.filter(o=>o.status==='sent').length, class:'amber' },
+      { label:'Selesai', value: myOrders.filter(o=>o.status==='completed').length, class:'green' },
+    ];
+  }
+  return [];
+}
+
+/* ============================================================
+   SUBPAGE LAINNYA
+============================================================ */
+function adminSubOrders(){
+  const pendingDeposits = transactions.filter(t => t.type==='deposit' && t.status==='pending');
+  return `
+  <div class="card">
+    <div class="card-head">
+      <h2>➕ Buat Pesanan Baru</h2>
+      <button class="btn ghost sm" data-action="reset">Reset Data</button>
+    </div>
+    ${adminFormHTML()}
+  </div>
+  ${pendingDeposits.length ? `
+  <div class="card" style="border-color:#f59e0b">
+    <h2 style="color:#fbbf24">⏳ Permintaan Deposit Masuk (${pendingDeposits.length})</h2>
+    ${renderTxTable(pendingDeposits, 'admin-pending')}
+  </div>` : ''}
+  <div class="card">
+    <h2>📋 Semua Pesanan (${orders.length})</h2>
+    ${orders.length ? orders.map(o => adminOrderCard(o)).join('') : '<div class="empty">Belum ada pesanan.</div>'}
+  </div>`;
+}
+
+function adminSubTransactions(){
+  const pendingDeposits = transactions.filter(t => t.type==='deposit' && t.status==='pending');
+  const allBuyers = USERS.filter(u=>u.role==='pembeli');
+  return `
+  ${pendingDeposits.length ? `
+  <div class="card" style="border-color:#f59e0b">
+    <h2 style="color:#fbbf24">⏳ Permintaan Deposit Masuk (${pendingDeposits.length})</h2>
+    ${renderTxTable(pendingDeposits, 'admin-pending')}
+  </div>` : ''}
+  <div class="card">
+    <div class="card-head">
+      <h2>💰 Saldo Pembeli</h2>
+      <button class="btn ghost sm" data-action="toggle-adjust">${showAdjForm ? '✕ Tutup' : '⚙️ Atur Saldo'}</button>
+    </div>
+    ${showAdjForm ? adminAdjustFormHTML() : ''}
+    <div class="table-wrap" style="margin-top:12px">
+      <table>
+        <thead><tr><th>Pembeli</th><th>No. WA</th><th>Saldo</th><th>Pending</th></tr></thead>
+        <tbody>
+          ${allBuyers.map(u => {
+            const bal = getBalance(u.id);
+            const pend = getPendingDeposits(u.id);
+            const pendTotal = pend.reduce((s,t)=>s+t.amount, 0);
+            return `<tr>
+              <td>${esc(u.name)}</td>
+              <td>${esc(u.phone)}</td>
+              <td class="amount-credit">${fmtIDR(bal)}</td>
+              <td>${pend.length ? `<span class="badge amber">${pend.length} × ${fmtIDR(pendTotal)}</span>` : '<span class="muted">—</span>'}</td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="card">
+    <h2>📜 Histori Transaksi (${transactions.length})</h2>
+    ${transactions.length ? renderTxTable(transactions, 'admin') : '<div class="empty">Belum ada transaksi.</div>'}
+  </div>`;
+}
+
+function adminSubSales(){
+  const all = orders;
+  const salesUsersOnly = USERS.filter(u => u.role==='sales');
+  return `
+  <div class="card">
+    <h2>📊 Performa Sales</h2>
+    ${salesUsersOnly.length ? `
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Sales</th><th>Total</th><th>Pending</th><th>Diproses</th>
+              <th>Terkirim</th><th>Selesai</th><th>Volume IDR</th><th>Komisi</th></tr></thead>
+        <tbody>
+          ${salesUsersOnly.map(u => {
+            const so = all.filter(o => o.salesId === u.id);
+            const volumeIdr = so.filter(o => o.status==='completed')
+                                .reduce((s,o) => s + computeEquivalent(o).idr, 0);
+            const comm = volumeIdr * (settings.commissionRate || 1) / 100;
+            return `<tr>
+              <td>${esc(u.name)}</td>
+              <td>${so.length}</td>
+              <td>${so.filter(o=>o.status==='pending').length}</td>
+              <td>${so.filter(o=>o.status==='processing').length}</td>
+              <td>${so.filter(o=>o.status==='sent').length}</td>
+              <td>${so.filter(o=>o.status==='completed').length}</td>
+              <td>${fmtIDR(volumeIdr)}</td>
+              <td class="amount-credit">${fmtIDR(comm)}</td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>` : '<div class="empty">Belum ada sales.</div>'}
+  </div>`;
+}
+
+function adminSubAudit(){
+  return `
+  <div class="card">
+    <h2>🔒 Log Audit (${auditLog.length})</h2>
+    <p class="muted" style="font-size:12px;margin-bottom:12px">Catatan semua aktivitas penting untuk mencegah kesalahan & kebocoran.</p>
+    ${auditLog.length ? `
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Waktu</th><th>Oleh</th><th>Role</th><th>Aksi</th><th>Detail</th></tr></thead>
+        <tbody>
+          ${auditLog.slice(0,150).map(l => `
+            <tr>
+              <td>${fmtDT(l.at)}</td>
+              <td>${esc(l.byName)}</td>
+              <td><span class="badge ${l.byRole==='admin'?'purple':l.byRole==='sales'?'blue':l.byRole==='pengirim'?'amber':'green'}">${roleLabel(l.byRole)}</span></td>
+              <td><b>${esc(l.action)}</b></td>
+              <td>${esc(l.details)}</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>` : '<div class="empty">Belum ada log aktivitas.</div>'}
+  </div>`;
+}
+
+function adminFormHTML(){
+  const d = draftForm;
+  const salesOptions = USERS.filter(u => u.role === 'sales' || u.role === 'admin');
+  return `
+  <div class="form-grid">
+    <div class="field"><label>📅 Tanggal</label><input id="fDate" type="text" value="${esc(d.date || todayStr())}" /></div>
+    <div class="field"><label>👤 Customer (Pembeli)</label><input id="fCustomer" type="text" value="${esc(d.customer||'')}" placeholder="Ahmad Ufuq" /></div>
+    <div class="field"><label>💰 Nominal</label>
+      <div style="display:flex;gap:8px">
+        <input id="fNominal" type="number" value="${d.nominal||''}" placeholder="67420" style="flex:1" />
+        <select id="fCurrency" style="width:90px">
+          <option value="SAR" ${d.currency!=='IDR'?'selected':''}>SAR</option>
+          <option value="IDR" ${d.currency==='IDR'?'selected':''}>IDR</option>
+        </select>
+      </div>
+    </div>
+    <div class="field"><label>💱 Kurs (IDR per 1 SAR)</label><input id="fKurs" type="number" value="${d.kurs||4865}" /></div>
+    <div class="field"><label>📱 No. WhatsApp Pembeli</label><input id="fBuyerPhone" type="text" value="${esc(d.buyerPhone||'')}" placeholder="08xxxxxxxxxx" /></div>
+    <div class="field"><label>👨‍💼 Sales</label>
+      <select id="fSalesId">
+        <option value="">— Admin langsung (${esc(session.name)}) —</option>
+        ${salesOptions.map(u => `<option value="${u.id}" ${d.salesId===u.id?'selected':''}>${esc(u.name)} (${roleLabel(u.role)})</option>`).join('')}
+      </select>
+    </div>
+    <div class="field"><label>🚚 Pengirim</label>
+      <select id="fSenderId">
+        <option value="">— Pilih pengirim —</option>
+        ${USERS.filter(u=>u.role==='pengirim').map(u =>
+          `<option value="${u.id}" ${d.senderId===u.id?'selected':''}>${esc(u.name)}</option>`).join('')}
+      </select>
+    </div>
+    <div class="field"><label>📍 Tujuan</label><input id="fTujuan" type="text" value="${esc(d.tujuan||'')}" placeholder="kantor" /></div>
+    <div class="field"><label>🧾 Reservasi</label><input id="fReservasi" type="text" value="${esc(d.reservasi||'')}" /></div>
+    <div class="field"><label>🚚 Ongkir</label><input id="fOngkir" type="text" value="${esc(d.ongkir||'')}" /></div>
+    <div class="field"><label>💳 Status Transfer</label>
+      <select id="fStatusTransfer">
+        ${TRANSFER_STATUS.map(s => `<option value="${s}" ${d.statusTransfer===s?'selected':''}>${s}</option>`).join('')}
+      </select>
+    </div>
+    <div class="field"><label>🗒️ Keterangan</label><input id="fKeterangan" type="text" value="${esc(d.keterangan||'')}" /></div>
+  </div>
+  <label class="checkbox-row">
+    <input type="checkbox" id="fDeductBalance" />
+    <span>💰 Potong dari saldo pembeli (jika mencukupi)</span>
+  </label>
+  <div style="display:flex;gap:10px;flex-wrap:wrap">
+    <button class="btn primary" data-action="create-order">💾 Simpan Pesanan</button>
+    <button class="btn ghost" data-action="clear-form">Bersihkan Form</button>
+  </div>`;
+}
+
+function adminAdjustFormHTML(){
+  const d = adjDraft;
+  return `
+  <div class="form-grid" style="background:#0f1420;padding:16px;border-radius:12px;border:1px dashed #2a3a55">
+    <div class="field"><label>Pembeli</label>
+      <select id="adjBuyer">
+        <option value="">— Pilih —</option>
+        ${USERS.filter(u=>u.role==='pembeli').map(u =>
+          `<option value="${u.id}" ${d.buyerId===u.id?'selected':''}>${esc(u.name)}</option>`).join('')}
+      </select>
+    </div>
+    <div class="field"><label>Aksi</label>
+      <select id="adjDirection">
+        <option value="credit" ${d.direction==='credit'?'selected':''}>➕ Tambah Saldo</option>
+        <option value="debit" ${d.direction==='debit'?'selected':''}>➖ Kurangi Saldo</option>
+      </select>
+    </div>
+    <div class="field"><label>Jumlah (IDR)</label><input id="adjAmount" type="number" value="${d.amount||''}" placeholder="100000" /></div>
+    <div class="field"><label>Catatan</label><input id="adjNote" type="text" value="${esc(d.note||'')}" placeholder="Alasan penyesuaian" /></div>
+  </div>
+  <button class="btn primary" data-action="submit-adjust" style="margin-top:12px">⚙️ Simpan Penyesuaian</button>`;
+}
+
+function adminOrderCard(o){
+  const msg = buildBuyerMessage(o);
+  const eq  = computeEquivalent(o);
+  const sender = USERS.find(u=>u.id===o.senderId);
+  const salesUser = USERS.find(u=>u.id===o.salesId);
+  const senderPhone = o.senderPhone || (sender && sender.phone) || '';
+  const buyerPhone  = o.buyerPhone || '';
+
+  return `
+  <div class="order-card">
+    <div class="order-head">
+      <div><code>${o.id}</code> <span class="muted">${esc(o.date)}</span></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        ${statusBadge(o.status)}
+        <select class="mini-select" data-action="set-status" data-id="${o.id}">
+          ${Object.entries(STATUS).map(([k,v]) => {
+            const allowed = k === o.status || canTransition(o.status, k);
+            return `<option value="${k}" ${o.status===k?'selected':''} ${!allowed?'disabled':''}>${v.label}</option>`;
+          }).join('')}
+        </select>
+      </div>
+    </div>
+    <div class="order-info">
+      <span>👤 ${esc(o.customer)}</span>
+      <span>💰 ${fmtNum(o.nominal)} ${o.currency}</span>
+      <span>≈ ${o.currency==='SAR' ? fmtIDR(eq.idr) : fmtSAR(eq.sar)}</span>
+      <span>📍 ${esc(o.tujuan)}</span>
+      <span>💱 ${fmtNum(o.kurs)} / SAR</span>
+      <span>💳 ${o.statusTransfer}</span>
+      <span>👨‍💼 ${salesUser ? esc(salesUser.name) : '—'}</span>
+      <span>🚚 ${sender ? esc(sender.name) : 'Belum di-assign'}</span>
+      ${o.senderProof ? `<span style="background:rgba(16,185,129,.15);color:#34d399">📸 Bukti Terlampir</span>` : ''}
+    </div>
+    ${(!o.senderId || o.status === 'pending') ? `
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
+      <label style="font-size:12px;color:var(--muted)">Assign pengirim:</label>
+      <select class="mini-select" data-action="assign-sender" data-id="${o.id}">
+        <option value="">— Pilih —</option>
+        ${USERS.filter(u=>u.role==='pengirim').map(u =>
+          `<option value="${u.id}" ${o.senderId===u.id?'selected':''}>${esc(u.name)}</option>`).join('')}
+      </select>
+    </div>` : ''}
+    <pre class="msg-preview">${esc(msg)}</pre>
+    <div class="order-actions">
+      ${buyerPhone  ? `<a class="btn green sm" target="_blank" rel="noopener" href="${waLink(buyerPhone, msg)}">📱 Kirim ke Pembeli</a>` : `<button class="btn ghost sm" disabled>📱 No. WA kosong</button>`}
+      ${senderPhone ? `<a class="btn primary sm" target="_blank" rel="noopener" href="${waLink(senderPhone, buildSenderMessage(o))}">🚚 Kirim ke Pengirim</a>` : `<button class="btn ghost sm" disabled>🚚 Pengirim belum di-assign</button>`}
+      ${o.senderProof ? `<button class="btn ghost sm" data-action="view-sender-proof" data-id="${o.id}">📸 Bukti Penyerahan</button>` : ''}
+      <button class="btn ghost sm" data-action="copy-admin" data-id="${o.id}">📋 Salin</button>
+      <button class="btn red sm" data-action="delete" data-id="${o.id}">🗑️ Hapus</button>
+    </div>
+  </div>`;
+}
+
+/* ============================================================
+   SALES VIEW
+============================================================ */
+function salesView(){
+  const myOrders = orders.filter(o => o.salesId === session.id);
+  const stats = {
+    total: myOrders.length,
+    pending: myOrders.filter(o => o.status === 'pending').length,
+    processing: myOrders.filter(o => o.status === 'processing').length,
+    sent: myOrders.filter(o => o.status === 'sent').length,
+    completed: myOrders.filter(o => o.status === 'completed').length,
+    revenueIdr: myOrders.filter(o => o.status === 'completed')
+      .reduce((s,o) => s + computeEquivalent(o).idr, 0),
+  };
+  const commRate = settings.commissionRate || 1;
+  const commIdr  = stats.revenueIdr * commRate / 100;
+  const customerNames = [...new Set(myOrders.map(o => o.customer))];
+
+  return `
+  <div class="sales-stats">
+    <div class="label">💼 PERFORMA SALES — ${esc(session.name)}</div>
+    <div class="stat-row">
+      <div class="stat-item"><div class="k">Total Order</div><div class="v">${stats.total}</div></div>
+      <div class="stat-item"><div class="k">Pending</div><div class="v" style="color:#fbbf24">${stats.pending}</div></div>
+      <div class="stat-item"><div class="k">Diproses</div><div class="v" style="color:#60a5fa">${stats.processing}</div></div>
+      <div class="stat-item"><div class="k">Terkirim</div><div class="v" style="color:#a78bfa">${stats.sent}</div></div>
+      <div class="stat-item"><div class="k">Selesai</div><div class="v" style="color:#34d399">${stats.completed}</div></div>
+      <div class="stat-item"><div class="k">Volume (IDR)</div><div class="v">${fmtIDR(stats.revenueIdr)}</div></div>
+      <div class="stat-item"><div class="k">Komisi (${commRate}%)</div><div class="v" style="color:#fbbf24">${fmtIDR(commIdr)}</div></div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>➕ Buat Pesanan Baru</h2>
+    ${salesFormHTML()}
+  </div>
+  <div class="card">
+    <h2>📦 Pesanan Saya (${myOrders.length})</h2>
+    ${myOrders.length ? myOrders.map(o => salesOrderCard(o)).join('') : '<div class="empty">Belum ada pesanan.</div>'}
+  </div>
+  <div class="card">
+    <h2>👥 Pelanggan Saya (${customerNames.length})</h2>
+    ${customerNames.length ? `
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Nama Customer</th><th>Total Order</th><th>Selesai</th><th>Status Terakhir</th></tr></thead>
+        <tbody>
+          ${customerNames.map(name => {
+            const co = myOrders.filter(o => o.customer === name);
+            const latest = co.sort((a,b) => b.createdAt - a.createdAt)[0];
+            return `<tr>
+              <td>${esc(name)}</td>
+              <td>${co.length}</td>
+              <td>${co.filter(o=>o.status==='completed').length}</td>
+              <td>${statusBadge(latest.status)}</td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>` : '<div class="empty">Belum ada pelanggan.</div>'}
+  </div>`;
+}
+
+function salesFormHTML(){
+  const d = draftForm;
+  return `
+  <div class="form-grid">
+    <div class="field"><label>📅 Tanggal</label><input id="fDate" type="text" value="${esc(d.date || todayStr())}" /></div>
+    <div class="field"><label>👤 Nama Customer</label><input id="fCustomer" type="text" value="${esc(d.customer||'')}" placeholder="Ahmad Ufuq" /></div>
+    <div class="field"><label>📱 No. WA Customer</label><input id="fBuyerPhone" type="text" value="${esc(d.buyerPhone||'')}" placeholder="08xxxxxxxxxx" /></div>
+    <div class="field"><label>💰 Nominal</label>
+      <div style="display:flex;gap:8px">
+        <input id="fNominal" type="number" value="${d.nominal||''}" style="flex:1" />
+        <select id="fCurrency" style="width:90px">
+          <option value="SAR" ${d.currency!=='IDR'?'selected':''}>SAR</option>
+          <option value="IDR" ${d.currency==='IDR'?'selected':''}>IDR</option>
+        </select>
+      </div>
+    </div>
+    <div class="field"><label>💱 Kurs (IDR per 1 SAR)</label><input id="fKurs" type="number" value="${d.kurs||4865}" /></div>
+    <div class="field"><label>📍 Tujuan</label><input id="fTujuan" type="text" value="${esc(d.tujuan||'')}" placeholder="kantor" /></div>
+    <div class="field"><label>🧾 Reservasi</label><input id="fReservasi" type="text" value="${esc(d.reservasi||'')}" /></div>
+    <div class="field"><label>🚚 Ongkir</label><input id="fOngkir" type="text" value="${esc(d.ongkir||'')}" /></div>
+    <div class="field"><label>💳 Status Transfer</label>
+      <select id="fStatusTransfer">
+        ${TRANSFER_STATUS.map(s => `<option value="${s}" ${d.statusTransfer===s?'selected':''}>${s}</option>`).join('')}
+      </select>
+    </div>
+    <div class="field"><label>🗒️ Keterangan</label><input id="fKeterangan" type="text" value="${esc(d.keterangan||'')}" /></div>
+  </div>
+  <div style="background:#0f1420;padding:10px 14px;border-radius:10px;margin-bottom:12px;font-size:12px;color:var(--muted)">
+    👨‍💼 Sales: <b style="color:#fff">${esc(session.name)}</b> · ID: <code>${session.id}</code>
+  </div>
+  <button class="btn primary" data-action="create-order">💾 Simpan Pesanan</button>`;
+}
+
+function salesOrderCard(o){
+  const sender = USERS.find(u => u.id === o.senderId);
+  const buyerPhone = o.buyerPhone || '';
+  const adminPhone = USERS.find(u => u.role === 'admin')?.phone || '';
+  return `
+  <div class="order-card">
+    <div class="order-head">
+      <div><code>${o.id}</code> <span class="muted">${esc(o.date)}</span></div>
+      <div>${statusBadge(o.status)}</div>
+    </div>
+    <div class="order-info">
+      <span>👤 ${esc(o.customer)}</span>
+      <span>💰 ${fmtNum(o.nominal)} ${o.currency}</span>
+      <span>📍 ${esc(o.tujuan)}</span>
+      <span>💱 ${fmtNum(o.kurs)} / SAR</span>
+      <span>💳 ${o.statusTransfer}</span>
+      <span>🚚 ${sender ? esc(sender.name) : 'Belum di-assign'}</span>
+      ${o.senderProof ? `<span style="background:rgba(16,185,129,.15);color:#34d399">📸 Bukti Terlampir</span>` : ''}
+    </div>
+    <div class="order-actions">
+      ${buyerPhone ? `<a class="btn green sm" target="_blank" rel="noopener" href="${waLink(buyerPhone, 'Halo ' + o.customer + ', saya ' + o.sales + '. Pesanan ' + o.id + ' status: ' + STATUS[o.status].label)}">💬 Chat Customer</a>` : ''}
+      ${adminPhone ? `<a class="btn ghost sm" target="_blank" rel="noopener" href="${waLink(adminPhone, 'Halo Admin, order ' + o.id + ' untuk ' + o.customer + ' status: ' + STATUS[o.status].label + '.')}">💬 Chat Admin</a>` : ''}
+      ${o.senderProof ? `<button class="btn ghost sm" data-action="view-sender-proof" data-id="${o.id}">📸 Lihat Bukti</button>` : ''}
+      <button class="btn ghost sm" data-action="copy-admin" data-id="${o.id}">📋 Salin</button>
+    </div>
+  </div>`;
+}
+
+/* ============================================================
+   BUYER VIEW
+============================================================ */
+function buyerView(){
+  const mine = orders.filter(o =>
+    o.buyerId === session.id || normalizePhone(o.buyerPhone) === normalizePhone(session.phone));
+  const bal = getBalance(session.id);
+  const pend = getPendingDeposits(session.id);
+  const pendTotal = pend.reduce((s,t)=>s+t.amount, 0);
+  const myTx = transactions.filter(t => t.userId === session.id);
+
+  return `
+  <div class="balance-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px">
+      <div>
+        <div class="label">💰 SALDO ANDA</div>
+        <div class="value">${fmtIDR(bal)}</div>
+        <div class="sub">Saldo dapat digunakan untuk pembayaran pesanan</div>
+        ${pend.length ? `<div class="pending">⏳ ${pend.length} deposit menunggu (${fmtIDR(pendTotal)})</div>` : ''}
+      </div>
+      <button class="btn green" data-action="toggle-deposit">${showDepositForm ? '✕ Tutup Form' : '➕ Ajukan Deposit'}</button>
+    </div>
+  </div>
+  ${showDepositForm ? buyerDepositFormHTML() : ''}
+  <div class="card">
+    <h2>📦 Pesanan Saya (${mine.length})</h2>
+    ${mine.length ? mine.map(o => buyerOrderCard(o)).join('') : '<div class="empty">Belum ada pesanan.</div>'}
+  </div>
+  <div class="card">
+    <h2>📜 Histori Transaksi (${myTx.length})</h2>
+    ${myTx.length ? renderTxTable(myTx, 'buyer') : '<div class="empty">Belum ada transaksi.</div>'}
+  </div>`;
+}
+
+function buyerDepositFormHTML(){
+  const banks = settings.banks || [];
+  const selectedBank = banks.find(b => b.id === depDraft.selectedBankId);
+
+  return `
+  <div class="card" style="border-color:#10b981">
+    <h2>➕ Ajukan Deposit Saldo</h2>
+
+    ${banks.length === 0 ? `
+      <div class="badge amber" style="margin-bottom:14px">⚠️ Admin belum mengatur rekening tujuan transfer. Hubungi admin terlebih dahulu.</div>
+    ` : `
+      <div class="field">
+        <label>🏦 Pilih Rekening Tujuan Transfer *</label>
+        <div class="bank-select-grid">
+          ${banks.map(b => `
+            <label class="bank-option ${depDraft.selectedBankId === b.id ? 'selected' : ''}">
+              <input type="radio" name="depBank" value="${b.id}"
+                ${depDraft.selectedBankId === b.id ? 'checked' : ''} />
+              <div class="bank-info">
+                <div class="bank-name">${esc(b.bankName)}</div>
+                <div class="bank-account">${esc(b.bankAccount)}</div>
+                <div class="bank-holder">a.n ${esc(b.bankHolder)}</div>
+              </div>
+            </label>
+          `).join('')}
+        </div>
+      </div>
+
+      ${selectedBank ? `
+        <div class="bank-summary">
+          <div class="row"><span class="k">Transfer ke Bank</span><span class="v">${esc(selectedBank.bankName)}</span></div>
+          <div class="row"><span class="k">No. Rekening</span><span class="v">${esc(selectedBank.bankAccount)}</span></div>
+          <div class="row"><span class="k">Atas Nama</span><span class="v">${esc(selectedBank.bankHolder)}</span></div>
+          <div class="row" style="margin-top:6px;border-top:1px dashed #10b981;padding-top:6px">
+            <span class="k" style="color:#fbbf24">⚠️ Pastikan transfer ke rekening di atas, lalu unggah bukti.</span>
+          </div>
+        </div>
+      ` : `<p class="muted" style="font-size:12px;margin-bottom:12px">👆 Pilih rekening tujuan transfer terlebih dahulu.</p>`}
+    `}
+
+    <div class="form-grid">
+      <div class="field"><label>Jumlah (IDR) *</label>
+        <input id="depAmount" type="number" value="${depDraft.amount||''}" placeholder="500000" min="0" step="1000" /></div>
+      <div class="field"><label>Metode</label>
+        <select id="depMethod">
+          <option value="transfer" ${depDraft.method==='transfer'?'selected':''}>Transfer Bank</option>
+          <option value="ewallet" ${depDraft.method==='ewallet'?'selected':''}>E-Wallet</option>
+          <option value="cash" ${depDraft.method==='cash'?'selected':''}>Tunai</option>
+        </select>
+      </div>
+      <div class="field" style="grid-column:1 / -1"><label>Catatan</label>
+        <input id="depNote" type="text" value="${esc(depDraft.note||'')}" placeholder="Contoh: Transfer BCA a.n Ahmad" /></div>
+    </div>
+
+    <div class="field">
+      <label>📸 Bukti Transfer *</label>
+      <label class="file-upload">
+        <input type="file" id="depProofFile" accept="image/*" capture="environment" />
+        <div class="icon">📷</div>
+        <div class="text"><b>Klik untuk unggah bukti transfer</b><br>atau ambil dari kamera</div>
+      </label>
+      <div id="depProofPreview" class="proof-preview">
+        ${depDraft.proof ? `<img src="${depDraft.proof}" alt="preview" /><div class="caption">Bukti siap dikirim</div>` : ''}
+      </div>
+    </div>
+
+    <button class="btn primary" data-action="submit-deposit"
+      ${(!depDraft.proof || !depDraft.selectedBankId) ? 'disabled' : ''}>
+      📤 Kirim Permintaan Deposit
+    </button>
+    <p class="muted" style="font-size:11px;margin-top:8px">
+      ${!depDraft.selectedBankId ? '⚠️ Pilih rekening tujuan transfer' :
+        !depDraft.proof ? '⚠️ Unggah bukti transfer' :
+        '✓ Semua siap. Klik untuk mengirim.'}
+    </p>
+  </div>`;
+}
+
+function buyerOrderCard(o){
+  const msg   = buildBuyerMessage(o);
+  const reply = buildBuyerReply(o);
+  const eq    = computeEquivalent(o);
+  const salesPhone  = o.salesPhone || (USERS.find(u=>u.id===o.salesId)?.phone) || (USERS.find(u=>u.role==='admin')?.phone) || '';
+  const sender      = USERS.find(u=>u.id===o.senderId);
+  const senderPhone = o.senderPhone || (sender && sender.phone) || '';
+
+  return `
+  <div class="order-card">
+    <div class="order-head">
+      <div><code>${o.id}</code> <span class="muted">${esc(o.date)}</span></div>
+      <div>${statusBadge(o.status)}</div>
+    </div>
+    <div class="order-info">
+      <span>💰 ${fmtNum(o.nominal)} ${o.currency}</span>
+      <span>≈ ${o.currency==='SAR' ? fmtIDR(eq.idr) : fmtSAR(eq.sar)}</span>
+      <span>📍 ${esc(o.tujuan)}</span>
+      <span>💱 ${fmtNum(o.kurs)} / SAR</span>
+      <span>💳 ${o.statusTransfer}</span>
+      <span>👨‍💼 ${esc(o.sales)}</span>
+      ${o.senderProof ? `<span style="background:rgba(16,185,129,.15);color:#34d399">📸 Bukti Pengiriman</span>` : ''}
+    </div>
+    <pre class="msg-preview">${esc(msg)}</pre>
+    <div class="order-actions">
+      ${salesPhone  ? `<a class="btn green sm" target="_blank" rel="noopener" href="${waLink(salesPhone, reply)}">✅ Konfirmasi ke Sales</a>` : ''}
+      ${salesPhone  ? `<a class="btn ghost sm" target="_blank" rel="noopener" href="${waLink(salesPhone, 'Halo ' + o.sales + ', saya ' + o.customer + ' tentang pesanan ' + o.id)}">💬 Chat Sales</a>` : ''}
+      ${senderPhone ? `<a class="btn ghost sm" target="_blank" rel="noopener" href="${waLink(senderPhone, 'Halo, saya ' + o.customer + ' penerima ' + o.id + '. Mohon info pengiriman.')}">🚚 Chat Pengirim</a>` : ''}
+      ${o.senderProof ? `<button class="btn ghost sm" data-action="view-sender-proof" data-id="${o.id}">📸 Lihat Bukti</button>` : ''}
+      <button class="btn ghost sm" data-action="copy-buyer" data-id="${o.id}">📋 Salin</button>
+    </div>
+  </div>`;
+}
+
+/* ============================================================
+   SENDER VIEW
+============================================================ */
+function senderView(){
+  const assigned = orders.filter(o =>
+    o.senderId === session.id || normalizePhone(o.senderPhone) === normalizePhone(session.phone));
+  return `
+  <div class="card">
+    <h2>🚚 Tugas Pengiriman (${assigned.length})</h2>
+    ${assigned.length ? assigned.map(o => senderOrderCard(o)).join('') : '<div class="empty">Belum ada tugas.</div>'}
+  </div>`;
+}
+function senderOrderCard(o){
+  const msg   = buildSenderMessage(o);
+  const reply = buildSenderReply(o);
+  const eq    = computeEquivalent(o);
+  const salesPhone = o.salesPhone || (USERS.find(u=>u.id===o.salesId)?.phone) || (USERS.find(u=>u.role==='admin')?.phone) || '';
+  const buyerPhone = o.buyerPhone || '';
+
+  return `
+  <div class="order-card">
+    <div class="order-head">
+      <div><code>${o.id}</code> <span class="muted">${esc(o.date)}</span></div>
+      <div>${statusBadge(o.status)}</div>
+    </div>
+    <div class="order-info">
+      <span>👤 ${esc(o.customer)}</span>
+      <span>💰 ${fmtNum(o.nominal)} ${o.currency}</span>
+      <span>≈ ${o.currency==='SAR' ? fmtIDR(eq.idr) : fmtSAR(eq.sar)}</span>
+      <span>📍 ${esc(o.tujuan)}</span>
+      <span>💳 ${o.statusTransfer}</span>
+      <span>👨‍💼 ${esc(o.sales)}</span>
+      ${o.senderProof ? `<span style="background:rgba(16,185,129,.15);color:#34d399">✅ Bukti Terkirim</span>` : ''}
+    </div>
+    <pre class="msg-preview">${esc(msg)}</pre>
+    <div class="order-actions">
+      ${salesPhone ? `<a class="btn green sm" target="_blank" rel="noopener" href="${waLink(salesPhone, reply)}">✅ Konfirmasi ke Sales/Admin</a>` : ''}
+      ${buyerPhone ? `<a class="btn ghost sm" target="_blank" rel="noopener" href="${waLink(buyerPhone, 'Halo ' + o.customer + ', saya pengirim ' + o.id + '.')}">💬 Chat Pembeli</a>` : ''}
+      ${o.status === 'processing' && !o.senderProof
+        ? `<button class="btn primary sm" data-action="open-sender-proof" data-id="${o.id}">📸 Upload Bukti & Tandai Terkirim</button>` : ''}
+      ${o.senderProof ? `<button class="btn ghost sm" data-action="view-sender-proof" data-id="${o.id}">📸 Lihat Bukti</button>` : ''}
+      <button class="btn ghost sm" data-action="copy-sender" data-id="${o.id}">📋 Salin</button>
+    </div>
+  </div>`;
+}
+
+/* ============================================================
+   TABEL TRANSAKSI — TAMPILKAN REKENING TUJUAN
+============================================================ */
+function renderTxTable(txList, mode){
+  const sorted = [...txList].sort((a,b) => b.createdAt - a.createdAt);
+  return `
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          ${mode.startsWith('admin') ? '<th>Pembeli</th>' : ''}
+          <th>Waktu</th><th>Jenis</th><th>Keterangan</th><th>Jumlah</th><th>Bukti</th><th>Status</th>
+          ${mode.startsWith('admin') ? '<th>Aksi</th>' : ''}
+        </tr>
+      </thead>
+      <tbody>
+        ${sorted.map(t => {
+          const tt = TX_TYPE[t.type] || { label: t.type, color: 'blue' };
+          const sign = t.direction === 'credit' ? '+' : '−';
+          const amtClass = t.direction === 'credit' ? 'amount-credit' : 'amount-debit';
+          let aksi = '<span class="muted">—</span>';
+          if (mode.startsWith('admin') && t.status === 'pending' && t.type === 'deposit'){
+            aksi = `
+              <div style="display:flex;gap:6px">
+                <button class="btn green sm" data-action="approve-deposit" data-id="${t.id}">✓ Setujui</button>
+                <button class="btn red sm" data-action="reject-deposit" data-id="${t.id}">✕ Tolak</button>
+              </div>`;
+          }
+          const proofCell = t.proof
+            ? `<img class="thumb" src="${t.proof}" alt="bukti" data-action="view-tx-proof" data-id="${t.id}" />`
+            : '<span class="muted">—</span>';
+
+          const bankInfo = t.bank
+            ? `<div class="tx-bank">🏦 ${esc(t.bank.bankName)} · ${esc(t.bank.bankAccount)}</div>`
+            : '';
+
+          return `
+          <tr>
+            ${mode.startsWith('admin') ? `<td>${esc(t.userName)}</td>` : ''}
+            <td>${fmtDT(t.createdAt)}</td>
+            <td><span class="badge ${tt.color}">${tt.label}</span></td>
+            <td>${esc(t.note || t.method || '—')}${t.orderId ? '<br><code style="font-size:11px;color:#93c5fd">' + t.orderId + '</code>' : ''}${bankInfo}</td>
+            <td class="${amtClass}">${sign} ${fmtIDR(t.amount)}</td>
+            <td>${proofCell}</td>
+            <td>${txStatusBadge(t.status)}</td>
+            ${mode.startsWith('admin') ? `<td>${aksi}</td>` : ''}
+          </tr>`;
+        }).join('')}
+      </tbody>
+    </table>
+  </div>`;
+}
+
+/* ============================================================
+   EVENT: CLICK
+============================================================ */
+$('#app').addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const action = el.dataset.action;
+  const id     = el.dataset.id;
+
+  if (action === 'login'){
+    const uid = $('#loginUser').value;
+    const pin = $('#loginPin').value;
+    const user = USERS.find(u => u.id === uid);
+    if (!user) return toast('Pilih akun terlebih dahulu', 'error');
+    if (user.pin !== pin) return toast('PIN salah', 'error');
+    session = user;
+    sessionStorage.setItem('idr_sar_session', JSON.stringify(user));
+    draftForm = {}; depDraft = { amount:'', method:'transfer', note:'', proof:null, selectedBankId:'' };
+    showDepositForm = false;
+    adminTab = 'dashboard';
+    render();
+    toast('Selamat datang, ' + user.name, 'success');
+    logAudit('Login', user.name + ' masuk sebagai ' + roleLabel(user.role));
+    return;
+  }
+
+  if (action === 'logout'){
+    logAudit('Logout', session.name + ' keluar');
+    session = null;
+    sessionStorage.removeItem('idr_sar_session');
+    showDepositForm = false;
+    render();
+    return;
+  }
+
+  if (action === 'admin-tab'){
+    if (!requireRole('admin')) return;
+    adminTab = el.dataset.tab;
+    render();
+    return;
+  }
+  if (action === 'chart-type'){ chartType = el.dataset.type; render(); return; }
+  if (action === 'chart-period'){ chartPeriod = el.dataset.period; render(); return; }
+  if (action === 'cal-prev'){
+    calDate = new Date(calDate.getFullYear(), calDate.getMonth()-1, 1);
+    render(); return;
+  }
+  if (action === 'cal-next'){
+    calDate = new Date(calDate.getFullYear(), calDate.getMonth()+1, 1);
+    render(); return;
+  }
+
+  if (action === 'toggle-deposit'){ showDepositForm = !showDepositForm; render(); return; }
+  if (action === 'toggle-adjust'){
+    if (!requireRole('admin')) return;
+    showAdjForm = !showAdjForm; render(); return;
+  }
+  if (action === 'clear-form'){ draftForm = {}; render(); return; }
+
+  if (action === 'reset'){
+    if (!requireRole('admin')) return;
+    if (confirm('Hapus SEMUA data (pesanan + transaksi + saldo + rekening + audit + pengguna)?')){
+      saveOrders([], false); saveTx([], false);
+      saveSettings({
+        banks: JSON.parse(JSON.stringify(DEFAULT_BANKS)),
+        commissionRate: 1
+      }, false);
+      saveAudit([]);
+      localStorage.removeItem('idr_sar_seeded');
+      localStorage.removeItem('idr_sar_users');
+      USERS = JSON.parse(JSON.stringify(DEFAULT_USERS));
+      localStorage.setItem('idr_sar_users', JSON.stringify(USERS));
+      bankDraft = null;
+      toast('Semua data direset');
+      render();
+    }
+    return;
+  }
+
+  /* ============ BANK MANAGEMENT ACTIONS ============ */
+  if (action === 'bank-add'){
+    if (!requireRole('admin')) return;
+    bankDraft = { mode:'add', bankName:'', bankAccount:'', bankHolder:'' };
+    render();
+    return;
+  }
+  if (action === 'bank-edit'){
+    if (!requireRole('admin')) return;
+    const bank = (settings.banks || []).find(b => b.id === id);
+    if (!bank) return;
+    bankDraft = { mode:'edit', id: bank.id, bankName: bank.bankName,
+                  bankAccount: bank.bankAccount, bankHolder: bank.bankHolder };
+    render();
+    return;
+  }
+  if (action === 'bank-cancel'){
+    if (!requireRole('admin')) return;
+    bankDraft = null;
+    render();
+    return;
+  }
+  if (action === 'bank-save'){
+    if (!requireRole('admin')) return;
+    const bankName    = ($('#bankName')?.value || '').trim();
+    const bankAccount = ($('#bankAccount')?.value || '').trim();
+    const bankHolder  = ($('#bankHolder')?.value || '').trim();
+
+    if (!bankName || !bankAccount || !bankHolder)
+      return toast('Semua field rekening wajib diisi', 'error');
+
+    /* Cek duplikat nomor rekening */
+    const dup = (settings.banks || []).find(b =>
+      b.bankAccount === bankAccount && (bankDraft.mode === 'add' || b.id !== bankDraft.id));
+    if (dup) return toast('No. rekening sudah ada di ' + dup.bankName, 'error');
+
+    let newBanks;
+    if (bankDraft.mode === 'add'){
+      const newBank = { id: newBankId(), bankName, bankAccount, bankHolder };
+      newBanks = [...(settings.banks || []), newBank];
+      logAudit('Tambah Rekening', bankName + ' · ' + bankAccount + ' a.n ' + bankHolder);
+      toast('Rekening ditambahkan: ' + bankName, 'success');
+    } else {
+      newBanks = settings.banks.map(b =>
+        b.id === bankDraft.id ? { ...b, bankName, bankAccount, bankHolder } : b);
+      logAudit('Edit Rekening', bankName + ' · ' + bankAccount);
+      toast('Rekening diperbarui', 'success');
+    }
+    saveSettings({ ...settings, banks: newBanks });
+    bankDraft = null;
+    return;
+  }
+  if (action === 'bank-delete'){
+    if (!requireRole('admin')) return;
+    const bank = (settings.banks || []).find(b => b.id === id);
+    if (!bank) return;
+
+    const pendingUsed = transactions.filter(t =>
+      t.type === 'deposit' && t.status === 'pending' && t.bank && t.bank.id === id).length;
+
+    let msg = `Hapus rekening "${bank.bankName} - ${bank.bankAccount}"?`;
+    if (pendingUsed) msg += `\n\n⚠️ ${pendingUsed} deposit pending memakai rekening ini.`;
+    msg += '\n\nData transaksi lama tetap tersimpan (snapshot rekening sudah tersimpan di transaksi).';
+    if (!confirm(msg)) return;
+
+    saveSettings({ ...settings, banks: settings.banks.filter(b => b.id !== id) });
+    logAudit('Hapus Rekening', bank.bankName + ' · ' + bank.bankAccount);
+    toast('Rekening dihapus');
+    return;
+  }
+  if (action === 'save-commission'){
+    if (!requireRole('admin')) return;
+    const rate = parseFloat($('#setCommissionRate').value) || 1;
+    saveSettings({ ...settings, commissionRate: rate });
+    logAudit('Ubah Komisi', 'Komisi sales: ' + rate + '%');
+    toast('Komisi disimpan: ' + rate + '%', 'success');
+    return;
+  }
+  /* ============ END BANK MANAGEMENT ============ */
+
+  /* ============ USER MANAGEMENT ACTIONS ============ */
+  if (action === 'user-tab'){
+    if (!requireRole('admin')) return;
+    userMgmtTab = el.dataset.role;
+    userMgmtSearch = '';
+    render();
+    return;
+  }
+  if (action === 'user-add'){
+    if (!requireRole('admin')) return;
+    userEditDraft = { mode:'add', role: userMgmtTab, name:'', phone:'', pin:'' };
+    openModal('user-edit', userEditDraft);
+    return;
+  }
+  if (action === 'user-edit'){
+    if (!requireRole('admin')) return;
+    const u = USERS.find(x => x.id === id);
+    if (!u) return;
+    userEditDraft = { mode:'edit', role: u.role, id: u.id,
+                      name: u.name, phone: u.phone, pin: u.pin };
+    openModal('user-edit', userEditDraft);
+    return;
+  }
+  if (action === 'user-delete'){
+    if (!requireRole('admin')) return;
+    const u = USERS.find(x => x.id === id);
+    if (!u) return;
+    if (u.role === 'admin') return toast('Akun admin tidak dapat dihapus', 'error');
+
+    const activeOrders = orders.filter(o =>
+      (o.buyerId === u.id && !['completed','cancelled'].includes(o.status)) ||
+      (o.salesId === u.id && !['completed','cancelled'].includes(o.status)) ||
+      (o.senderId === u.id && !['completed','cancelled'].includes(o.status)));
+    const totalOrders = orders.filter(o =>
+      o.buyerId === u.id || o.salesId === u.id || o.senderId === u.id).length;
+    const totalTx = transactions.filter(t => t.userId === u.id).length;
+
+    let confirmMsg = `Hapus ${roleLabel(u.role)} "${u.name}"?\n\n`;
+    if (activeOrders.length) confirmMsg += `⚠️ Masih ada ${activeOrders.length} order AKTIF terkait.\n`;
+    if (totalOrders) confirmMsg += `• Total order terkait: ${totalOrders}\n`;
+    if (totalTx) confirmMsg += `• Total transaksi terkait: ${totalTx}\n`;
+    confirmMsg += '\nData order/transaksi lama TETAP tersimpan, tapi tidak lagi terhubung ke akun ini.\nLanjutkan?';
+    if (!confirm(confirmMsg)) return;
+
+    saveUsers(USERS.filter(x => x.id !== id));
+    logAudit('Hapus Pengguna', roleLabel(u.role) + ' · ' + u.name + ' (' + u.id + ')');
+    toast('Pengguna dihapus', 'success');
+    return;
+  }
+  if (action === 'user-save'){
+    if (!requireRole('admin')) return;
+    const d = userEditDraft;
+    if (!d) return;
+
+    const name  = ($('#ueName')?.value || '').trim();
+    const phone = normalizePhone($('#uePhone')?.value || '');
+    const pin   = ($('#uePin')?.value || '').trim();
+
+    if (!name)  return toast('Nama wajib diisi', 'error');
+    if (!phone) return toast('No. WhatsApp wajib diisi', 'error');
+    if (!/^\d{4}$/.test(pin)) return toast('PIN harus 4 digit angka', 'error');
+
+    const dup = USERS.find(u =>
+      normalizePhone(u.phone) === phone && (d.mode === 'add' || u.id !== d.id));
+    if (dup) return toast('No. WA sudah digunakan oleh ' + dup.name, 'error');
+
+    if (d.mode === 'add'){
+      const newUser = { id: newUserId(), name, phone, pin, role: d.role };
+      saveUsers([...USERS, newUser]);
+      logAudit('Tambah Pengguna', roleLabel(d.role) + ' · ' + name + ' · ' + phone);
+      toast(roleLabel(d.role) + ' baru dibuat: ' + name, 'success');
+    } else {
+      const u = USERS.find(x => x.id === d.id);
+      if (!u) return;
+      const updated = { ...u, name, phone, pin };
+      const list = USERS.map(x => x.id === d.id ? updated : x);
+      saveUsers(list);
+      logAudit('Edit Pengguna', roleLabel(u.role) + ' · ' + u.name + ' → ' + name +
+               (phone !== u.phone ? ' · WA: ' + phone : ''));
+      toast(roleLabel(u.role) + ' diperbarui', 'success');
+      if (session && session.id === d.id){
+        session.name = name; session.phone = phone;
+        sessionStorage.setItem('idr_sar_session', JSON.stringify(session));
+      }
+    }
+    userEditDraft = null;
+    closeModal();
+    return;
+  }
+  /* ============ END USER MANAGEMENT ============ */
+
+  if (action === 'create-order'){
+    if (!requireRole('admin','sales')) return;
+    const date         = $('#fDate').value.trim() || todayStr();
+    const customer     = $('#fCustomer').value.trim();
+    const nominal      = parseFloat($('#fNominal').value) || 0;
+    const currency     = $('#fCurrency').value;
+    const kurs         = parseFloat($('#fKurs').value) || 0;
+    const buyerPhone   = normalizePhone($('#fBuyerPhone').value);
+    const tujuan       = $('#fTujuan').value.trim();
+    const reservasi    = $('#fReservasi').value.trim();
+    const ongkir       = $('#fOngkir').value.trim();
+    const statusTransfer = $('#fStatusTransfer').value;
+    const keterangan   = $('#fKeterangan').value.trim();
+
+    if (!customer) return toast('Nama customer wajib diisi', 'error');
+    if (nominal <= 0) return toast('Nominal harus > 0', 'error');
+    if (kurs <= 0) return toast('Kurs harus > 0', 'error');
+
+    let salesId, salesName, senderId = null, senderPhone = '';
+    if (session.role === 'sales'){
+      salesId = session.id; salesName = session.name;
+    } else {
+      const sid = $('#fSalesId')?.value || '';
+      const salesUser = USERS.find(u => u.id === sid);
+      if (salesUser){ salesId = salesUser.id; salesName = salesUser.name; }
+      else { salesId = null; salesName = session.name; }
+      const senderIdSel = $('#fSenderId')?.value;
+      const sender = USERS.find(u => u.id === senderIdSel);
+      if (sender){ senderId = sender.id; senderPhone = sender.phone; }
+    }
+
+    const buyer = USERS.find(u => u.role === 'pembeli' && normalizePhone(u.phone) === buyerPhone);
+
+    const order = {
+      id: 'ORD-' + Date.now().toString(36).toUpperCase(),
+      date, customer, nominal, currency, kurs,
+      tujuan, reservasi, ongkir, statusTransfer,
+      sales: salesName, salesId,
+      salesPhone: (USERS.find(u=>u.id===salesId)?.phone) || session.phone,
+      keterangan,
+      buyerId: buyer ? buyer.id : null,
+      buyerPhone,
+      senderId, senderPhone,
+      status: 'pending',
+      senderProof: null, senderProofAt: null,
+      createdBy: session.id, createdByRole: session.role,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+
+    let deducted = 0;
+    if (session.role === 'admin' && $('#fDeductBalance')?.checked && buyer){
+      const idrAmount = currency === 'SAR' ? nominal * kurs : nominal;
+      const bal = getBalance(buyer.id);
+      if (bal >= idrAmount){
+        const tx = {
+          id: newTxId(), userId: buyer.id, userName: buyer.name,
+          type: 'order_payment', direction: 'debit', amount: idrAmount,
+          method: 'saldo', status: 'approved',
+          note: 'Pembayaran order ' + order.id, orderId: order.id,
+          proof: null, bank: null,
+          createdAt: Date.now(), reviewedAt: Date.now(), reviewedBy: session.id,
+        };
+        saveTx([tx, ...transactions]);
+        deducted = idrAmount;
+        logAudit('Potong Saldo', 'Order ' + order.id + ' · ' + buyer.name + ' · ' + fmtIDR(idrAmount));
+      } else {
+        toast('Saldo tidak mencukupi — order dibuat tanpa potong saldo', 'error');
+      }
+    }
+
+    saveOrders([order, ...orders]);
+    logAudit('Buat Order', order.id + ' · ' + customer + ' · ' + fmtNum(nominal) + ' ' + currency);
+    draftForm = {};
+    toast('Pesanan dibuat: ' + order.id, 'success');
+    return;
+  }
+
+  if (action === 'submit-deposit'){
+    if (!requireRole('pembeli')) return;
+    const amount = parseFloat($('#depAmount').value) || 0;
+    const method = $('#depMethod').value;
+    const note   = $('#depNote').value.trim();
+    const bankId = depDraft.selectedBankId;
+
+    if (amount <= 0) return toast('Masukkan jumlah valid', 'error');
+    if (!bankId) return toast('Pilih rekening tujuan transfer terlebih dahulu', 'error');
+    if (!depDraft.proof) return toast('Unggah bukti transfer terlebih dahulu', 'error');
+
+    const bank = (settings.banks || []).find(b => b.id === bankId);
+    if (!bank) return toast('Rekening yang dipilih tidak ditemukan', 'error');
+
+    const tx = {
+      id: newTxId(), userId: session.id, userName: session.name,
+      type: 'deposit', direction: 'credit', amount, method,
+      status: 'pending',
+      note: note || ('Deposit via ' + method),
+      orderId: null, proof: depDraft.proof,
+      bank: { ...bank },  // snapshot rekening agar aman jika bank nanti dihapus/diubah
+      createdAt: Date.now(), reviewedAt: null, reviewedBy: null,
+    };
+    saveTx([tx, ...transactions]);
+    logAudit('Ajukan Deposit', session.name + ' · ' + fmtIDR(amount) +
+             ' → ' + bank.bankName + ' · ' + bank.bankAccount);
+    depDraft = { amount:'', method:'transfer', note:'', proof:null, selectedBankId:'' };
+    showDepositForm = false;
+    toast('Permintaan deposit dikirim ke ' + bank.bankName + ' · ' + bank.bankAccount, 'success');
+    return;
+  }
+
+  if (action === 'approve-deposit'){
+    if (!requireRole('admin')) return;
+    const tx = transactions.find(t => t.id === id);
+    if (!tx || tx.status !== 'pending') return;
+    const list = transactions.map(t =>
+      t.id === id ? { ...t, status:'approved', reviewedAt: Date.now(), reviewedBy: session.id } : t);
+    saveTx(list);
+    logAudit('Setujui Deposit', tx.userName + ' · ' + fmtIDR(tx.amount));
+    toast('Deposit disetujui', 'success');
+    return;
+  }
+
+  if (action === 'reject-deposit'){
+    if (!requireRole('admin')) return;
+    const tx = transactions.find(t => t.id === id);
+    if (!tx || tx.status !== 'pending') return;
+    const reason = prompt('Alasan penolakan:') || 'Ditolak admin';
+    const list = transactions.map(t =>
+      t.id === id ? { ...t, status:'rejected', rejectReason: reason,
+                       reviewedAt: Date.now(), reviewedBy: session.id,
+                       note: t.note + ' · DITOLAK: ' + reason } : t);
+    saveTx(list);
+    logAudit('Tolak Deposit', tx.userName + ' · ' + reason);
+    toast('Deposit ditolak', 'error');
+    return;
+  }
+
+  if (action === 'submit-adjust'){
+    if (!requireRole('admin')) return;
+    const buyerId   = $('#adjBuyer').value;
+    const direction = $('#adjDirection').value;
+    const amount    = parseFloat($('#adjAmount').value) || 0;
+    const note      = $('#adjNote').value.trim();
+    if (!buyerId) return toast('Pilih pembeli', 'error');
+    if (amount <= 0) return toast('Jumlah harus > 0', 'error');
+    const buyer = USERS.find(u => u.id === buyerId);
+    if (!buyer) return;
+    const tx = {
+      id: newTxId(), userId: buyerId, userName: buyer.name,
+      type: 'adjustment', direction, amount, method: 'system',
+      status: 'approved', note: note || 'Penyesuaian oleh ' + session.name,
+      orderId: null, proof: null, bank: null,
+      createdAt: Date.now(), reviewedAt: Date.now(), reviewedBy: session.id,
+    };
+    saveTx([tx, ...transactions]);
+    logAudit('Penyesuaian Saldo', buyer.name + ' · ' + (direction==='credit'?'+':'-') + fmtIDR(amount));
+    adjDraft = { buyerId:'', direction:'credit', amount:'', note:'' };
+    showAdjForm = false;
+    toast('Saldo disesuaikan', 'success');
+    return;
+  }
+
+  if (action === 'open-sender-proof'){
+    if (!requireRole('pengirim')) return;
+    openModal('sender-proof', { orderId: id });
+    return;
+  }
+  if (action === 'view-sender-proof'){
+    const o = orders.find(x => x.id === id);
+    if (!o || !o.senderProof) return;
+    openModal('view-image', {
+      title: '📸 Bukti Penyerahan — ' + o.id,
+      meta: 'Penerima: ' + o.customer + ' · Diunggah: ' + fmtDT(o.senderProofAt),
+      src: o.senderProof,
+    });
+    return;
+  }
+  if (action === 'view-tx-proof'){
+    const tx = transactions.find(x => x.id === id);
+    if (!tx || !tx.proof) return;
+    openModal('view-image', {
+      title: '📸 Bukti Transfer — ' + tx.userName,
+      meta: 'Jumlah: ' + fmtIDR(tx.amount) + ' · Status: ' + (TX_STATUS[tx.status]?.label || tx.status),
+      src: tx.proof,
+      bank: tx.bank,
+    });
+    return;
+  }
+  if (action === 'copy-admin' || action === 'copy-buyer' || action === 'copy-sender'){
+    const o = orders.find(x => x.id === id);
+    if (!o) return;
+    let text;
+    if (action === 'copy-admin')       text = buildBuyerMessage(o);
+    else if (action === 'copy-buyer')  text = buildBuyerReply(o);
+    else                               text = buildSenderReply(o);
+    navigator.clipboard.writeText(text).then(() => toast('Pesan disalin', 'success'));
+    return;
+  }
+  if (action === 'delete'){
+    if (!requireRole('admin')) return;
+    if (!confirm('Hapus pesanan ' + id + '?')) return;
+    const o = orders.find(x => x.id === id);
+    saveOrders(orders.filter(o => o.id !== id));
+    logAudit('Hapus Order', id + ' · ' + (o?.customer||'?'));
+    toast('Pesanan dihapus');
+    return;
+  }
+});
+
+document.getElementById('modalRoot').addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const action = el.dataset.action;
+
+  if (action === 'close-modal'){
+    userEditDraft = null;
+    closeModal();
+    return;
+  }
+  if (action === 'modal-backdrop'){
+    if (e.target.classList.contains('modal-overlay')){
+      userEditDraft = null;
+      closeModal();
+    }
+    return;
+  }
+  if (action === 'confirm-sent'){
+    if (!requireRole('pengirim')) return;
+    const id = el.dataset.id;
+    const draft = senderProofDraft[id];
+    if (!draft || !draft.preview) return toast('Unggah bukti dulu', 'error');
+    const o = orders.find(x => x.id === id);
+    if (!o) return;
+    if (!canTransition(o.status, 'sent')) return toast('Status tidak valid', 'error');
+    const list = orders.map(x =>
+      x.id === id ? { ...x, status:'sent', senderProof: draft.preview,
+                       senderProofAt: Date.now(), updatedAt: Date.now() } : x);
+    saveOrders(list);
+    logAudit('Kirim Bukti Pengiriman', id + ' · ' + o.customer);
+    delete senderProofDraft[id];
+    closeModal();
+    toast('Pengiriman ditandai terkirim', 'success');
+    return;
+  }
+});
+
+$('#app').addEventListener('change', (e) => {
+  /* --- Bank selection di form deposit pembeli --- */
+  if (e.target.name === 'depBank'){
+    depDraft.selectedBankId = e.target.value;
+    render();
+    return;
+  }
+
+  const statusSel = e.target.closest('[data-action="set-status"]');
+  if (statusSel){
+    if (!requireRole('admin')) { render(); return; }
+    const id = statusSel.dataset.id;
+    const status = statusSel.value;
+    const o = orders.find(x => x.id === id);
+    if (!o) return;
+    if (o.status !== status && !canTransition(o.status, status)){
+      toast('Transisi tidak diizinkan', 'error');
+      render();
+      return;
+    }
+    const list = orders.map(x =>
+      x.id === id ? { ...x, status, updatedAt: Date.now() } : x);
+    saveOrders(list);
+    logAudit('Ubah Status', id + ': ' + STATUS[o.status].label + ' → ' + STATUS[status].label);
+    toast('Status diubah');
+    return;
+  }
+
+  const assignSel = e.target.closest('[data-action="assign-sender"]');
+  if (assignSel){
+    if (!requireRole('admin')) { render(); return; }
+    const id = assignSel.dataset.id;
+    const senderId = assignSel.value;
+    if (!senderId) return;
+    const sender = USERS.find(u => u.id === senderId);
+    const o = orders.find(x => x.id === id);
+    if (!o || !sender) return;
+    const newStatus = o.status === 'pending' ? 'processing' : o.status;
+    const list = orders.map(x => x.id === id
+      ? { ...x, senderId: sender.id, senderPhone: sender.phone,
+          status: newStatus, updatedAt: Date.now() } : x);
+    saveOrders(list);
+    logAudit('Assign Pengirim', id + ' → ' + sender.name);
+    toast('Pengirim ditugaskan', 'success');
+    return;
+  }
+});
+
+document.addEventListener('change', async (e) => {
+  const t = e.target;
+  if (t.id === 'depProofFile'){
+    if (!requireRole('pembeli')) return;
+    const file = t.files[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) return toast('Maks 5 MB', 'error');
+    try {
+      const base64 = await compressImage(file);
+      depDraft.proof = base64;
+      render();
+      toast('Bukti transfer terpasang', 'success');
+    } catch(err){ toast('Gagal proses gambar', 'error'); }
+    return;
+  }
+  if (t.id === 'senderProofFile' && modal?.type === 'sender-proof'){
+    if (!requireRole('pengirim')) return;
+    const file = t.files[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) return toast('Maks 5 MB', 'error');
+    try {
+      const base64 = await compressImage(file);
+      senderProofDraft[modal.data.orderId] = { preview: base64, filename: file.name };
+      renderModal();
+      toast('Bukti terpasang', 'success');
+    } catch(err){ toast('Gagal proses gambar', 'error'); }
+    return;
+  }
+});
+
+$('#app').addEventListener('input', (e) => {
+  const t = e.target;
+  if (t.id === 'globalSearch'){ searchOrders = t.value; searchContacts = t.value; render(); return; }
+  if (t.id === 'orderSearchInput'){ searchOrders = t.value; render(); return; }
+  if (t.id === 'contactSearchInput'){ searchContacts = t.value; render(); return; }
+  if (t.id === 'userMgmtSearch'){ userMgmtSearch = t.value; render(); return; }
+
+  /* Bank form fields — track tanpa render ulang */
+  if (bankDraft){
+    if (t.id === 'bankName')    { bankDraft.bankName = t.value; return; }
+    if (t.id === 'bankAccount') { bankDraft.bankAccount = t.value; return; }
+    if (t.id === 'bankHolder')  { bankDraft.bankHolder = t.value; return; }
+  }
+
+  const map = {
+    fDate:'date', fCustomer:'customer', fNominal:'nominal', fCurrency:'currency',
+    fKurs:'kurs', fBuyerPhone:'buyerPhone', fTujuan:'tujuan', fReservasi:'reservasi',
+    fOngkir:'ongkir', fKeterangan:'keterangan',
+  };
+  if (map[t.id]) draftForm[map[t.id]] = t.value;
+  if (t.id === 'depAmount') depDraft.amount = t.value;
+  if (t.id === 'depNote')   depDraft.note   = t.value;
+  if (t.id === 'adjBuyer')     adjDraft.buyerId   = t.value;
+  if (t.id === 'adjDirection') adjDraft.direction = t.value;
+  if (t.id === 'adjAmount')    adjDraft.amount    = t.value;
+  if (t.id === 'adjNote')      adjDraft.note      = t.value;
+});
+$('#app').addEventListener('change', (e) => {
+  const t = e.target;
+  const map = { fSalesId:'salesId', fSenderId:'senderId', fStatusTransfer:'statusTransfer' };
+  if (map[t.id]) draftForm[map[t.id]] = t.value;
+  if (t.id === 'depMethod')    depDraft.method    = t.value;
+  if (t.id === 'adjBuyer')     adjDraft.buyerId   = t.value;
+  if (t.id === 'adjDirection') adjDraft.direction = t.value;
+});
+
+/* ============================================================
+   TOAST
+============================================================ */
+function toast(msg, type='info'){
+  const t = document.createElement('div');
+  t.className = 'toast ' + type;
+  t.textContent = msg;
+  document.body.appendChild(t);
+  requestAnimationFrame(() => t.classList.add('show'));
+  setTimeout(() => {
+    t.classList.remove('show');
+    setTimeout(() => t.remove(), 300);
+  }, 2800);
+}
+
+/* ============================================================
+   INISIALISASI + SEED
+============================================================ */
+(function init(){
+  try { session = JSON.parse(sessionStorage.getItem('idr_sar_session') || 'null'); } catch {}
+  USERS        = loadUsers();
+  orders       = loadOrders();
+  transactions = loadTx();
+  settings     = loadSettings();
+  auditLog     = loadAudit();
+
+  if (!localStorage.getItem('idr_sar_seeded')){
+    localStorage.setItem('idr_sar_seeded', '1');
+    if (!settings.banks || !settings.banks.length){
+      saveSettings({
+        ...settings,
+        banks: JSON.parse(JSON.stringify(DEFAULT_BANKS)),
+        commissionRate: settings.commissionRate || 1,
+      }, false);
+    }
+    if (orders.length === 0){
+      const sample = {
+        id: 'ORD-' + Date.now().toString(36).toUpperCase(),
+        date: '17 Des 2026',
+        customer: 'Ahmad Ufuq',
+        nominal: 67420, currency: 'SAR', kurs: 4865,
+        tujuan: 'kantor', reservasi: '', ongkir: '',
+        statusTransfer: 'mix',
+        sales: 'AUFA', salesId: 'admin',
+        salesPhone: DEFAULT_USERS[0].phone, keterangan: '',
+        buyerId: 'budi', buyerPhone: DEFAULT_USERS[2].phone,
+        senderId: 'andi', senderPhone: DEFAULT_USERS[4].phone,
+        status: 'pending', senderProof: null, senderProofAt: null,
+        createdBy: 'admin', createdByRole: 'admin',
+        createdAt: Date.now(), updatedAt: Date.now(),
+      };
+      saveOrders([sample], false);
+    }
+  }
+  render();
+  window.addEventListener('resize', () => {
+    if (session?.role === 'admin' && adminTab === 'dashboard') drawAdminChart();
+  });
+})();
+</script>
+</body>
+</html>

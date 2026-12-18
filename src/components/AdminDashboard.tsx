@@ -1,0 +1,1586 @@
+import { useMemo, useState, type FormEvent } from 'react';
+import {
+  ArrowLeftRight,
+  BarChart3,
+  Building2,
+  ClipboardList,
+  Link2,
+  Loader2,
+  LogOut,
+  Menu,
+  Package,
+  Pencil,
+  Plus,
+  Search,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  TrendingUp,
+  UserPlus,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  LIMITS,
+  ROLE_LABEL,
+  type AuditLogRecord,
+  type BankAccount,
+  type CustomerRecord,
+  type GlobalSettings,
+  type OrderRecord,
+  type OrderStatus,
+  type StaffDirectoryEntry,
+  type TransactionRecord,
+  type TxDirection,
+  type UserProfile,
+  type UserRole,
+} from '../types';
+import { fmtDT, fmtIDR } from '../lib/format';
+import {
+  assignOrderSender,
+  createManualCustomer,
+  deleteBankAccount,
+  linkUserToCustomer,
+  reviewDepositRequest,
+  saveBankAccount,
+  saveGlobalSettings,
+  seedInitialConfig,
+  submitBalanceAdjustment,
+  transitionOrderStatus,
+  updateUserRoleAndProfile,
+} from '../lib/services';
+import { extractFriendlyError } from '../firebase';
+import { useToast } from './ToastProvider';
+import { AdminCalendarWidget, AdminVolumeChart } from './AdminCharts';
+import { OrderForm } from './OrderForm';
+import { OrderCard } from './OrderCard';
+import { TxTable } from './TxTable';
+import { Modal, ProofViewerModal } from './Modal';
+import { OrderStatusBadge } from './StatusBadge';
+
+type AdminTab =
+  | 'dashboard'
+  | 'orders'
+  | 'customers'
+  | 'transactions'
+  | 'sales'
+  | 'users'
+  | 'audit'
+  | 'settings';
+
+interface AdminDashboardProps {
+  user: UserProfile;
+  orders: OrderRecord[];
+  customers: CustomerRecord[];
+  transactions: TransactionRecord[];
+  banks: BankAccount[];
+  usersList: UserProfile[];
+  staffList: StaffDirectoryEntry[];
+  auditLogs: AuditLogRecord[];
+  settings: GlobalSettings | null;
+  onSignOut: () => void;
+}
+
+export function AdminDashboard({
+  user,
+  orders,
+  customers,
+  transactions,
+  banks,
+  usersList,
+  staffList,
+  auditLogs,
+  settings,
+  onSignOut,
+}: AdminDashboardProps) {
+  const { notify } = useToast();
+  const [tab, setTab] = useState<AdminTab>('dashboard');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  // Filters
+  const [orderSearch, setOrderSearch] = useState('');
+  const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | OrderStatus>('all');
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [userRoleTab, setUserRoleTab] = useState<'all' | UserRole>('all');
+  const [userSearch, setUserSearch] = useState('');
+  const [auditSearch, setAuditSearch] = useState('');
+
+  // Modals & action states
+  const [viewProofOrder, setViewProofOrder] = useState<OrderRecord | null>(null);
+  const [viewProofTx, setViewProofTx] = useState<TransactionRecord | null>(null);
+  const [busyTxId, setBusyTxId] = useState<string | null>(null);
+  const [rejectTx, setRejectTx] = useState<TransactionRecord | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+
+  // Balance adjustment
+  const [showAdj, setShowAdj] = useState(false);
+  const [adjCustId, setAdjCustId] = useState('');
+  const [adjDir, setAdjDir] = useState<TxDirection>('credit');
+  const [adjAmount, setAdjAmount] = useState('');
+  const [adjNote, setAdjNote] = useState('');
+  const [savingAdj, setSavingAdj] = useState(false);
+
+  // Manual customer modal
+  const [showAddCustomer, setShowAddCustomer] = useState(false);
+  const [custName, setCustName] = useState('');
+  const [custPhone, setCustPhone] = useState('');
+  const [custNotes, setCustNotes] = useState('');
+  const [custSalesId, setCustSalesId] = useState('');
+  const [savingCust, setSavingCust] = useState(false);
+
+  // User edit & link modal
+  const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editRole, setEditRole] = useState<UserRole>('pembeli');
+  const [editActive, setEditActive] = useState(true);
+  const [savingUser, setSavingUser] = useState(false);
+
+  const [linkingUser, setLinkingUser] = useState<UserProfile | null>(null);
+  const [selectedLinkCustId, setSelectedLinkCustId] = useState('');
+  const [linkingBusy, setLinkingBusy] = useState(false);
+
+  // Bank form
+  const [editingBank, setEditingBank] = useState<{
+    id?: string;
+    bankName: string;
+    bankAccount: string;
+    bankHolder: string;
+    active: boolean;
+  } | null>(null);
+  const [savingBank, setSavingBank] = useState(false);
+
+  // Global settings form
+  const [bizName, setBizName] = useState(settings?.businessName || 'AUFA Exchange');
+  const [defaultKurs, setDefaultKurs] = useState(String(settings?.defaultKurs ?? 4865));
+  const [commRate, setCommRate] = useState(String(settings?.commissionRate ?? 1));
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [seeding, setSeeding] = useState(false);
+
+  const pendingOrdersCount = orders.filter((o) => o.status === 'pending').length;
+  const pendingDeposits = transactions.filter((t) => t.type === 'deposit' && t.status === 'pending');
+
+  const kpis = useMemo(() => {
+    const valid = orders.filter((o) => o.status !== 'cancelled');
+    const volumeIdr = valid.reduce((s, o) => s + Number(o.equivalentIdr || 0), 0);
+    const totalBalance = customers.reduce((s, c) => s + Number(c.balanceIdr || 0), 0);
+    return {
+      volumeIdr,
+      totalBalance,
+      completed: orders.filter((o) => o.status === 'completed').length,
+      sent: orders.filter((o) => o.status === 'sent').length,
+      processing: orders.filter((o) => o.status === 'processing').length,
+      pending: pendingOrdersCount,
+      cancelled: orders.filter((o) => o.status === 'cancelled').length,
+      salesCount: staffList.filter((s) => s.active && s.role === 'sales').length,
+    };
+  }, [orders, customers, pendingOrdersCount, staffList]);
+
+  const filteredOrders = useMemo(() => {
+    const q = orderSearch.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (orderStatusFilter !== 'all' && o.status !== orderStatusFilter) return false;
+      if (!q) return true;
+      return (
+        o.id.toLowerCase().includes(q) ||
+        o.customerName.toLowerCase().includes(q) ||
+        o.buyerPhone.includes(q) ||
+        o.salesName.toLowerCase().includes(q)
+      );
+    });
+  }, [orders, orderSearch, orderStatusFilter]);
+
+  const filteredCustomers = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    return customers.filter((c) => {
+      if (!q) return true;
+      return c.name.toLowerCase().includes(q) || c.phone.includes(q);
+    });
+  }, [customers, customerSearch]);
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return usersList.filter((u) => {
+      if (userRoleTab !== 'all' && u.role !== userRoleTab) return false;
+      if (!q) return true;
+      return (
+        u.name.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q) ||
+        u.phone.includes(q)
+      );
+    });
+  }, [usersList, userRoleTab, userSearch]);
+
+  const filteredAudit = useMemo(() => {
+    const q = auditSearch.trim().toLowerCase();
+    if (!q) return auditLogs;
+    return auditLogs.filter(
+      (l) =>
+        l.action.toLowerCase().includes(q) ||
+        l.details.toLowerCase().includes(q) ||
+        l.byName.toLowerCase().includes(q)
+    );
+  }, [auditLogs, auditSearch]);
+
+  const handleStatusChange = async (order: OrderRecord, next: OrderStatus) => {
+    try {
+      const res = await transitionOrderStatus(user, order.id, next);
+      if (res.refundedIdr > 0) {
+        notify(`Order dibatalkan & saldo dikembalikan otomatis ${fmtIDR(res.refundedIdr)}.`, 'success');
+      } else {
+        notify(`Status order ${order.id} diubah.`, 'success');
+      }
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    }
+  };
+
+  const handleAssignSender = async (order: OrderRecord, sender: StaffDirectoryEntry) => {
+    try {
+      await assignOrderSender(user, order, sender);
+      notify(`Order ${order.id} ditugaskan ke ${sender.name}.`, 'success');
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    }
+  };
+
+  const handleApproveDeposit = async (tx: TransactionRecord) => {
+    setBusyTxId(tx.id);
+    try {
+      await reviewDepositRequest(user, tx.id, 'approved');
+      notify(`Deposit ${fmtIDR(tx.amount)} untuk ${tx.userName} disetujui.`, 'success');
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setBusyTxId(null);
+    }
+  };
+
+  const handleRejectConfirm = async () => {
+    if (!rejectTx) return;
+    setBusyTxId(rejectTx.id);
+    try {
+      await reviewDepositRequest(user, rejectTx.id, 'rejected', rejectReason);
+      notify('Deposit ditolak.', 'info');
+      setRejectTx(null);
+      setRejectReason('');
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setBusyTxId(null);
+    }
+  };
+
+  const handleAdjustSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (savingAdj) return;
+    setSavingAdj(true);
+    try {
+      await submitBalanceAdjustment(user, adjCustId, adjDir, Number(adjAmount), adjNote);
+      notify('Penyesuaian saldo berhasil disimpan.', 'success');
+      setAdjCustId('');
+      setAdjAmount('');
+      setAdjNote('');
+      setShowAdj(false);
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setSavingAdj(false);
+    }
+  };
+
+  const handleAddCustomer = async (e: FormEvent) => {
+    e.preventDefault();
+    setSavingCust(true);
+    try {
+      await createManualCustomer(user, { name: custName, phone: custPhone, notes: custNotes, assignedSalesId: custSalesId }, staffList);
+      notify(`Pembeli ${custName} berhasil ditambahkan.`, 'success');
+      setShowAddCustomer(false);
+      setCustName('');
+      setCustPhone('');
+      setCustNotes('');
+      setCustSalesId('');
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setSavingCust(false);
+    }
+  };
+
+  const openEditUser = (u: UserProfile) => {
+    setEditingUser(u);
+    setEditName(u.name);
+    setEditPhone(u.phone || '');
+    setEditRole(u.role);
+    setEditActive(u.active);
+  };
+
+  const handleSaveUser = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingUser) return;
+    setSavingUser(true);
+    try {
+      await updateUserRoleAndProfile(user, editingUser, {
+        name: editName,
+        phone: editPhone,
+        role: editRole,
+        active: editActive,
+      });
+      notify('Hak akses pengguna berhasil diperbarui.', 'success');
+      setEditingUser(null);
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setSavingUser(false);
+    }
+  };
+
+  const handleLinkCustomer = async () => {
+    if (!linkingUser || !selectedLinkCustId) return;
+    const customer = customers.find((c) => c.id === selectedLinkCustId);
+    if (!customer) return;
+    setLinkingBusy(true);
+    try {
+      const res = await linkUserToCustomer(user, linkingUser, customer);
+      notify(
+        `Akun ditautkan ke ${customer.name} (${res.syncedOrders} order & ${res.syncedTx} transaksi disinkronkan).`,
+        'success'
+      );
+      setLinkingUser(null);
+      setSelectedLinkCustId('');
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setLinkingBusy(false);
+    }
+  };
+
+  const handleSaveBank = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingBank) return;
+    setSavingBank(true);
+    try {
+      await saveBankAccount(user, editingBank);
+      notify(editingBank.id ? 'Rekening diperbarui.' : 'Rekening baru ditambahkan.', 'success');
+      setEditingBank(null);
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setSavingBank(false);
+    }
+  };
+
+  const handleDeleteBank = async (b: BankAccount) => {
+    if (!window.confirm(`Hapus rekening ${b.bankName} - ${b.bankAccount}? Data transaksi lama tetap menyimpan snapshot rekening.`)) return;
+    try {
+      await deleteBankAccount(user, b);
+      notify('Rekening dihapus.', 'info');
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    }
+  };
+
+  const handleSaveSettings = async (e: FormEvent) => {
+    e.preventDefault();
+    setSavingSettings(true);
+    try {
+      await saveGlobalSettings(user, {
+        businessName: bizName,
+        defaultKurs: Number(defaultKurs),
+        commissionRate: Number(commRate),
+      });
+      notify('Pengaturan global berhasil disimpan.', 'success');
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleSeed = async () => {
+    setSeeding(true);
+    try {
+      await seedInitialConfig(user);
+      notify('Contoh rekening bank (BCA, BRI, BSI) & kurs default berhasil dibuat.', 'success');
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const navItems: { id: AdminTab; label: string; icon: typeof BarChart3; badge?: number }[] = [
+    { id: 'dashboard', label: 'Dashboard', icon: BarChart3 },
+    { id: 'orders', label: 'Pesanan', icon: Package, badge: pendingOrdersCount },
+    { id: 'customers', label: 'Pembeli (CRM)', icon: UserPlus },
+    { id: 'transactions', label: 'Transaksi & Deposit', icon: Wallet, badge: pendingDeposits.length },
+    { id: 'sales', label: 'Sales & Komisi', icon: TrendingUp },
+    { id: 'users', label: 'Pengguna & Akses', icon: Users },
+    { id: 'audit', label: 'Log Audit', icon: ShieldCheck },
+    { id: 'settings', label: 'Rekening & Setting', icon: Settings },
+  ];
+
+  const selectTab = (id: AdminTab) => {
+    setTab(id);
+    setMobileNavOpen(false);
+    if (id === 'settings' && settings) {
+      setBizName(settings.businessName);
+      setDefaultKurs(String(settings.defaultKurs));
+      setCommRate(String(settings.commissionRate));
+    }
+  };
+
+  const sidebarContent = (
+    <div className="flex flex-col h-full">
+      <div className="p-5 border-b border-slate-800 flex items-center justify-between">
+        <div className="flex items-center gap-2.5 text-white font-semibold tracking-tight">
+          <div className="w-8 h-8 rounded-lg bg-emerald-600 flex items-center justify-center shrink-0">
+            <ArrowLeftRight className="w-4 h-4" />
+          </div>
+          <span className="truncate">AUFA Exchange</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setMobileNavOpen(false)}
+          className="lg:hidden text-slate-400 hover:text-white p-1"
+          aria-label="Tutup menu"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </div>
+
+      <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => selectTab(item.id)}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+                active
+                  ? 'bg-slate-800 text-white'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800/50'
+              }`}
+            >
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="flex-1 text-left truncate">{item.label}</span>
+              {item.badge !== undefined && item.badge > 0 && (
+                <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-amber-500 text-slate-950 font-mono tabular-nums">
+                  {item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="p-4 border-t border-slate-800 space-y-3">
+        <div className="px-1">
+          <div className="text-sm font-semibold text-white truncate">{user.name}</div>
+          <div className="text-xs text-slate-400 truncate">Admin · {user.email}</div>
+        </div>
+        <button
+          type="button"
+          onClick={onSignOut}
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-rose-300 border border-slate-700 hover:bg-slate-800 transition-colors"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          Keluar
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:block w-64 bg-slate-900 text-slate-200 shrink-0 sticky top-0 h-screen">
+        {sidebarContent}
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileNavOpen && (
+        <div className="lg:hidden fixed inset-0 z-50 flex">
+          <div className="fixed inset-0 bg-slate-900/60" onClick={() => setMobileNavOpen(false)} />
+          <aside className="relative w-64 max-w-[80vw] bg-slate-900 text-slate-200 h-full z-10">
+            {sidebarContent}
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100"
+              aria-label="Buka menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <h1 className="text-base sm:text-lg font-bold text-slate-900 truncate">
+              {navItems.find((n) => n.id === tab)?.label}
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {tab !== 'orders' && (
+              <button
+                type="button"
+                onClick={() => selectTab('orders')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Buat Order
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-6">
+          {/* Quick Setup Prompt when no banks configured */}
+          {banks.length === 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-sm">
+              <div className="text-amber-900">
+                <strong>Pengaturan awal belum lengkap:</strong> belum ada rekening bank penerima deposit.
+              </div>
+              <button
+                type="button"
+                disabled={seeding}
+                onClick={handleSeed}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-amber-700 rounded-lg hover:bg-amber-800 disabled:opacity-60"
+              >
+                {seeding && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Buat Rekening &amp; Kurs Awal
+              </button>
+            </div>
+          )}
+
+          {/* TAB: DASHBOARD */}
+          {tab === 'dashboard' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                <div className="lg:col-span-3 bg-slate-900 text-white rounded-2xl p-5 flex flex-col justify-between">
+                  <div>
+                    <div className="text-xs text-slate-400">Total Volume (IDR)</div>
+                    <div className="text-2xl font-bold font-mono tabular-nums mt-1 tracking-tight">
+                      {fmtIDR(kpis.volumeIdr)}
+                    </div>
+                  </div>
+                  <div className="mt-6 space-y-2 text-xs border-t border-slate-800 pt-4">
+                    <RowKV label="Total Saldo Pembeli" value={fmtIDR(kpis.totalBalance)} />
+                    <RowKV label="Order Selesai" value={String(kpis.completed)} />
+                    <RowKV label="Order Terkirim" value={String(kpis.sent)} />
+                    <RowKV label="Order Diproses" value={String(kpis.processing)} />
+                    <RowKV label="Order Menunggu" value={String(kpis.pending)} />
+                    <RowKV label="Dibatalkan" value={String(kpis.cancelled)} />
+                    <RowKV label="Sales Aktif" value={String(kpis.salesCount)} />
+                  </div>
+                </div>
+
+                <div className="lg:col-span-6">
+                  <AdminVolumeChart orders={orders} />
+                </div>
+
+                <div className="lg:col-span-3">
+                  <AdminCalendarWidget orders={orders} />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                {/* Recent Orders */}
+                <div className="bg-white border border-slate-200 rounded-2xl p-5">
+                  <div className="flex items-center justify-between mb-4">
+                    <h2 className="text-sm font-semibold text-slate-900">Pesanan Terbaru</h2>
+                    <button onClick={() => selectTab('orders')} className="text-xs text-blue-600 font-medium hover:underline">
+                      Semua
+                    </button>
+                  </div>
+                  <div className="divide-y divide-slate-100">
+                    {orders.slice(0, 6).map((o) => (
+                      <div key={o.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-900 truncate">{o.customerName}</div>
+                          <div className="font-mono text-[11px] text-slate-400">{o.id} · {o.date}</div>
+                        </div>
+                        <OrderStatusBadge status={o.status} />
+                      </div>
+                    ))}
+                    {orders.length === 0 && (
+                      <div className="py-6 text-center text-xs text-slate-500">Belum ada pesanan.</div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Buyers Summary */}
+                <div className="bg-white border border-slate-200 rounded-2xl p-5">
+                  <div className="flex items-center justify-between mb-4">
+                    <h2 className="text-sm font-semibold text-slate-900">Pembeli Terbaru ({customers.length})</h2>
+                    <button onClick={() => selectTab('customers')} className="text-xs text-blue-600 font-medium hover:underline">
+                      Kelola
+                    </button>
+                  </div>
+                  <div className="divide-y divide-slate-100">
+                    {customers.slice(0, 6).map((c) => (
+                      <div key={c.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-900 truncate">{c.name}</div>
+                          <div className="font-mono text-[11px] text-slate-400 tabular-nums">
+                            {c.phone} · {c.totalOrders} order
+                          </div>
+                        </div>
+                        <div className="font-mono font-semibold text-emerald-700 tabular-nums whitespace-nowrap">
+                          {fmtIDR(c.balanceIdr)}
+                        </div>
+                      </div>
+                    ))}
+                    {customers.length === 0 && (
+                      <div className="py-6 text-center text-xs text-slate-500">Pembeli otomatis tercatat pada pesanan pertama.</div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Recent Audit Activity */}
+                <div className="bg-white border border-slate-200 rounded-2xl p-5">
+                  <div className="flex items-center justify-between mb-4">
+                    <h2 className="text-sm font-semibold text-slate-900">Aktivitas Sistem</h2>
+                    <button onClick={() => selectTab('audit')} className="text-xs text-blue-600 font-medium hover:underline">
+                      Log Audit
+                    </button>
+                  </div>
+                  <div className="space-y-3">
+                    {auditLogs.slice(0, 5).map((l) => (
+                      <div key={l.id} className="text-xs border-b border-slate-100 pb-2.5 last:border-none last:pb-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-900">{l.action}</span>
+                          <span className="text-[11px] text-slate-400 font-mono tabular-nums">{fmtDT(l.createdAt)}</span>
+                        </div>
+                        <div className="text-slate-600 mt-0.5 line-clamp-2">{l.details}</div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          {l.byName} · {ROLE_LABEL[l.byRole]}
+                        </div>
+                      </div>
+                    ))}
+                    {auditLogs.length === 0 && (
+                      <div className="py-6 text-center text-xs text-slate-500">Belum ada log aktivitas.</div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: ORDERS */}
+          {tab === 'orders' && (
+            <div className="space-y-6">
+              <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6">
+                <div className="mb-5">
+                  <h2 className="text-base font-semibold text-slate-900">Buat Pesanan Baru</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Pembeli baru otomatis didaftarkan ke CRM berdasarkan nomor WhatsApp pada pembelian pertama.
+                  </p>
+                </div>
+                <OrderForm
+                  actor={user}
+                  customers={customers}
+                  staffList={staffList}
+                  defaultKurs={settings?.defaultKurs ?? 4865}
+                />
+              </section>
+
+              {pendingDeposits.length > 0 && (
+                <section className="bg-amber-50/70 border border-amber-200 rounded-2xl p-5 space-y-3">
+                  <h2 className="text-sm font-semibold text-amber-900">
+                    Deposit Menunggu Verifikasi ({pendingDeposits.length})
+                  </h2>
+                  <TxTable
+                    transactions={pendingDeposits}
+                    isAdminView
+                    busyTxId={busyTxId}
+                    onViewProof={(tx) => setViewProofTx(tx)}
+                    onApprove={handleApproveDeposit}
+                    onReject={(tx) => {
+                      setRejectTx(tx);
+                      setRejectReason('');
+                    }}
+                  />
+                </section>
+              )}
+
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="text-base font-semibold text-slate-900">
+                    Semua Pesanan ({filteredOrders.length})
+                  </h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={orderSearch}
+                        onChange={(e) => setOrderSearch(e.target.value)}
+                        placeholder="Cari order / nama / WA..."
+                        className="h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs w-56 focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+                    <select
+                      value={orderStatusFilter}
+                      onChange={(e) => setOrderStatusFilter(e.target.value as 'all' | OrderStatus)}
+                      className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs font-medium focus:outline-none focus:border-blue-600"
+                    >
+                      <option value="all">Semua Status</option>
+                      <option value="pending">Menunggu</option>
+                      <option value="processing">Diproses</option>
+                      <option value="sent">Terkirim</option>
+                      <option value="completed">Selesai</option>
+                      <option value="cancelled">Dibatalkan</option>
+                    </select>
+                  </div>
+                </div>
+
+                {filteredOrders.length === 0 ? (
+                  <div className="bg-white border border-dashed border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
+                    Belum ada pesanan yang cocok.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {filteredOrders.map((o) => (
+                      <OrderCard
+                        key={o.id}
+                        order={o}
+                        role="admin"
+                        staffList={staffList}
+                        onChangeStatus={handleStatusChange}
+                        onAssignSender={handleAssignSender}
+                        onViewProof={(ord) => setViewProofOrder(ord)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+
+          {/* TAB: CUSTOMERS CRM */}
+          {tab === 'customers' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={customerSearch}
+                    onChange={(e) => setCustomerSearch(e.target.value)}
+                    placeholder="Cari nama atau nomor WhatsApp..."
+                    className="h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs w-64 focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAddCustomer(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Tambah Pembeli Manual
+                </button>
+              </div>
+
+              <div className="overflow-x-auto bg-white border border-slate-200 rounded-2xl">
+                <table className="w-full text-left border-collapse text-xs min-w-[760px]">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                      <th className="py-3 px-4">Pembeli</th>
+                      <th className="py-3 px-4">WhatsApp (ID)</th>
+                      <th className="py-3 px-4">Registrasi</th>
+                      <th className="py-3 px-4">Sales</th>
+                      <th className="py-3 px-4 text-right">Total Order</th>
+                      <th className="py-3 px-4 text-right">Total Volume</th>
+                      <th className="py-3 px-4 text-right">Saldo (IDR)</th>
+                      <th className="py-3 px-4">Akun Google</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredCustomers.map((c) => {
+                      const linkedUser = c.linkedUid ? usersList.find((u) => u.uid === c.linkedUid) : null;
+                      return (
+                        <tr key={c.id} className="hover:bg-slate-50">
+                          <td className="py-3 px-4 font-semibold text-slate-900">{c.name}</td>
+                          <td className="py-3 px-4 font-mono tabular-nums text-slate-600">{c.phone}</td>
+                          <td className="py-3 px-4 text-slate-600">
+                            {c.autoRegistered ? 'Otomatis Order 1' : 'Manual Admin'}
+                          </td>
+                          <td className="py-3 px-4 text-slate-600">{c.assignedSalesName || '—'}</td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">{c.totalOrders}</td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">{fmtIDR(c.totalVolumeIdr)}</td>
+                          <td className="py-3 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums">
+                            {fmtIDR(c.balanceIdr)}
+                          </td>
+                          <td className="py-3 px-4 text-slate-600">
+                            {linkedUser ? linkedUser.email : c.linkedUid ? 'Tertaut' : 'Belum tertaut'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {filteredCustomers.length === 0 && (
+                      <tr>
+                        <td colSpan={8} className="py-10 text-center text-slate-500">
+                          Belum ada data pembeli. Pembeli akan terdaftar otomatis saat pesanan pertama dibuat.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: TRANSACTIONS */}
+          {tab === 'transactions' && (
+            <div className="space-y-6">
+              {pendingDeposits.length > 0 && (
+                <section className="bg-amber-50/70 border border-amber-200 rounded-2xl p-5 space-y-3">
+                  <h2 className="text-sm font-semibold text-amber-900">
+                    Antrean Verifikasi Deposit ({pendingDeposits.length})
+                  </h2>
+                  <TxTable
+                    transactions={pendingDeposits}
+                    isAdminView
+                    busyTxId={busyTxId}
+                    onViewProof={(tx) => setViewProofTx(tx)}
+                    onApprove={handleApproveDeposit}
+                    onReject={(tx) => {
+                      setRejectTx(tx);
+                      setRejectReason('');
+                    }}
+                  />
+                </section>
+              )}
+
+              <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <h2 className="text-base font-semibold text-slate-900">Saldo Pembeli</h2>
+                  <button
+                    type="button"
+                    onClick={() => setShowAdj((v) => !v)}
+                    className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800"
+                  >
+                    {showAdj ? 'Tutup Penyesuaian' : 'Sesuaikan Saldo'}
+                  </button>
+                </div>
+
+                {showAdj && (
+                  <form onSubmit={handleAdjustSubmit} className="p-4 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                    <select
+                      value={adjCustId}
+                      onChange={(e) => setAdjCustId(e.target.value)}
+                      required
+                      className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs"
+                    >
+                      <option value="">Pilih pembeli...</option>
+                      {customers.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({fmtIDR(c.balanceIdr)})
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={adjDir}
+                      onChange={(e) => setAdjDir(e.target.value as TxDirection)}
+                      className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs"
+                    >
+                      <option value="credit">+ Tambah Saldo</option>
+                      <option value="debit">− Kurangi Saldo</option>
+                    </select>
+                    <input
+                      type="number"
+                      min="1"
+                      value={adjAmount}
+                      onChange={(e) => setAdjAmount(e.target.value)}
+                      placeholder="Nominal IDR"
+                      required
+                      className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs font-mono tabular-nums"
+                    />
+                    <input
+                      type="text"
+                      value={adjNote}
+                      onChange={(e) => setAdjNote(e.target.value)}
+                      placeholder="Alasan penyesuaian"
+                      maxLength={LIMITS.NOTE_MAX}
+                      className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingAdj}
+                      className="h-9 px-4 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      {savingAdj ? 'Menyimpan...' : 'Simpan'}
+                    </button>
+                  </form>
+                )}
+
+                <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-left border-collapse text-xs min-w-[500px]">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                        <th className="py-2.5 px-4">Pembeli</th>
+                        <th className="py-2.5 px-4">WhatsApp</th>
+                        <th className="py-2.5 px-4 text-right">Saldo Aktif</th>
+                        <th className="py-2.5 px-4 text-right">Deposit Pending</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {customers.map((c) => {
+                        const pend = pendingDeposits.filter((t) => t.customerId === c.id);
+                        const pendSum = pend.reduce((s, t) => s + Number(t.amount || 0), 0);
+                        return (
+                          <tr key={c.id}>
+                            <td className="py-2.5 px-4 font-medium text-slate-900">{c.name}</td>
+                            <td className="py-2.5 px-4 font-mono tabular-nums text-slate-600">{c.phone}</td>
+                            <td className="py-2.5 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums">
+                              {fmtIDR(c.balanceIdr)}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-amber-700">
+                              {pend.length > 0 ? `${pend.length}× (${fmtIDR(pendSum)})` : '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section className="space-y-3">
+                <h2 className="text-base font-semibold text-slate-900">
+                  Buku Besar Transaksi ({transactions.length})
+                </h2>
+                <TxTable
+                  transactions={transactions}
+                  isAdminView
+                  busyTxId={busyTxId}
+                  onViewProof={(tx) => setViewProofTx(tx)}
+                  onApprove={handleApproveDeposit}
+                  onReject={(tx) => {
+                    setRejectTx(tx);
+                    setRejectReason('');
+                  }}
+                />
+              </section>
+            </div>
+          )}
+
+          {/* TAB: SALES & COMMISSION */}
+          {tab === 'sales' && (
+            <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-semibold text-slate-900">Performa Sales &amp; Komisi</h2>
+                <span className="text-xs text-slate-500 font-mono">
+                  Tarif aktif: <strong>{settings?.commissionRate ?? 1}%</strong>
+                </span>
+              </div>
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left border-collapse text-xs min-w-[700px]">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                      <th className="py-3 px-4">Sales</th>
+                      <th className="py-3 px-4 text-right">Total</th>
+                      <th className="py-3 px-4 text-right">Pending</th>
+                      <th className="py-3 px-4 text-right">Diproses</th>
+                      <th className="py-3 px-4 text-right">Terkirim</th>
+                      <th className="py-3 px-4 text-right">Selesai</th>
+                      <th className="py-3 px-4 text-right">Volume Selesai</th>
+                      <th className="py-3 px-4 text-right">Komisi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {staffList
+                      .filter((s) => s.role === 'sales' || s.role === 'admin')
+                      .map((s) => {
+                        const so = orders.filter((o) => o.salesId === s.uid);
+                        const vol = so
+                          .filter((o) => o.status === 'completed')
+                          .reduce((sum, o) => sum + Number(o.equivalentIdr || 0), 0);
+                        const comm = Math.round((vol * (settings?.commissionRate ?? 1)) / 100);
+                        return (
+                          <tr key={s.uid} className="hover:bg-slate-50">
+                            <td className="py-3 px-4 font-semibold text-slate-900">
+                              {s.name} <span className="text-slate-400 font-normal">· {ROLE_LABEL[s.role]}</span>
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono tabular-nums">{so.length}</td>
+                            <td className="py-3 px-4 text-right font-mono tabular-nums">{so.filter((o) => o.status === 'pending').length}</td>
+                            <td className="py-3 px-4 text-right font-mono tabular-nums">{so.filter((o) => o.status === 'processing').length}</td>
+                            <td className="py-3 px-4 text-right font-mono tabular-nums">{so.filter((o) => o.status === 'sent').length}</td>
+                            <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-700">{so.filter((o) => o.status === 'completed').length}</td>
+                            <td className="py-3 px-4 text-right font-mono tabular-nums">{fmtIDR(vol)}</td>
+                            <td className="py-3 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums">{fmtIDR(comm)}</td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {/* TAB: USERS & RBAC */}
+          {tab === 'users' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+                  {(['all', 'pembeli', 'sales', 'pengirim', 'admin'] as const).map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => setUserRoleTab(r)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                        userRoleTab === r ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {r === 'all' ? 'Semua' : ROLE_LABEL[r]}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder="Cari nama / email / WA..."
+                    className="h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs w-60 focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+              </div>
+
+              <div className="overflow-x-auto bg-white border border-slate-200 rounded-2xl">
+                <table className="w-full text-left border-collapse text-xs min-w-[780px]">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                      <th className="py-3 px-4">Akun Google</th>
+                      <th className="py-3 px-4">Peran</th>
+                      <th className="py-3 px-4">WhatsApp</th>
+                      <th className="py-3 px-4">Profil Pembeli Tertaut</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredUsers.map((u) => {
+                      const linkedCust = u.customerId ? customers.find((c) => c.id === u.customerId) : null;
+                      return (
+                        <tr key={u.uid} className="hover:bg-slate-50">
+                          <td className="py-3 px-4">
+                            <div className="font-semibold text-slate-900">{u.name}</div>
+                            <div className="text-[11px] text-slate-500">{u.email}</div>
+                          </td>
+                          <td className="py-3 px-4 font-medium text-slate-800">{ROLE_LABEL[u.role]}</td>
+                          <td className="py-3 px-4 font-mono tabular-nums text-slate-600">{u.phone || '—'}</td>
+                          <td className="py-3 px-4 text-slate-600">
+                            {linkedCust ? `${linkedCust.name} (${linkedCust.phone})` : '—'}
+                          </td>
+                          <td className="py-3 px-4">
+                            <span className={u.active ? 'text-emerald-700 font-medium' : 'text-rose-700 font-medium'}>
+                              {u.active ? 'Aktif' : 'Nonaktif'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              {u.role === 'pembeli' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setLinkingUser(u);
+                                    setSelectedLinkCustId(u.customerId || u.phone || '');
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100"
+                                >
+                                  <Link2 className="w-3.5 h-3.5" />
+                                  Tautkan Pembeli
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openEditUser(u)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                Atur Akses
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: AUDIT LOG */}
+          {tab === 'audit' && (
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-sm text-slate-600">
+                  <ClipboardList className="w-4 h-4" />
+                  <span>Log audit bersifat permanen dan tidak dapat diubah atau dihapus.</span>
+                </div>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={auditSearch}
+                    onChange={(e) => setAuditSearch(e.target.value)}
+                    placeholder="Cari aktivitas..."
+                    className="h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs w-60 focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+              </div>
+
+              <div className="overflow-x-auto bg-white border border-slate-200 rounded-2xl">
+                <table className="w-full text-left border-collapse text-xs min-w-[700px]">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                      <th className="py-3 px-4">Waktu</th>
+                      <th className="py-3 px-4">Pelaku</th>
+                      <th className="py-3 px-4">Kategori</th>
+                      <th className="py-3 px-4">Aksi</th>
+                      <th className="py-3 px-4">Detail</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredAudit.map((l) => (
+                      <tr key={l.id}>
+                        <td className="py-3 px-4 font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                          {fmtDT(l.createdAt)}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <span className="font-semibold text-slate-900">{l.byName}</span>
+                          <span className="text-slate-400 ml-1">· {ROLE_LABEL[l.byRole]}</span>
+                        </td>
+                        <td className="py-3 px-4 capitalize text-slate-600">{l.category}</td>
+                        <td className="py-3 px-4 font-semibold text-slate-900 whitespace-nowrap">{l.action}</td>
+                        <td className="py-3 px-4 text-slate-600">{l.details}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {/* TAB: SETTINGS & MULTI-BANK */}
+          {tab === 'settings' && (
+            <div className="space-y-6">
+              <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <Building2 className="w-5 h-5 text-slate-700" />
+                    <h2 className="text-base font-semibold text-slate-900">Rekening Penerima Deposit ({banks.length})</h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingBank({ bankName: '', bankAccount: '', bankHolder: '', active: true })}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Tambah Rekening
+                  </button>
+                </div>
+
+                {editingBank && (
+                  <form onSubmit={handleSaveBank} className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                    <div className="text-xs font-semibold text-slate-800">
+                      {editingBank.id ? 'Edit Rekening Bank' : 'Tambah Rekening Bank Baru'}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <input
+                        type="text"
+                        value={editingBank.bankName}
+                        onChange={(e) => setEditingBank({ ...editingBank, bankName: e.target.value })}
+                        placeholder="Nama Bank (BCA / BRI / BSI)"
+                        maxLength={LIMITS.BANK_NAME_MAX}
+                        required
+                        className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={editingBank.bankAccount}
+                        onChange={(e) => setEditingBank({ ...editingBank, bankAccount: e.target.value })}
+                        placeholder="Nomor Rekening"
+                        maxLength={LIMITS.BANK_ACCOUNT_MAX}
+                        required
+                        className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs font-mono tabular-nums"
+                      />
+                      <input
+                        type="text"
+                        value={editingBank.bankHolder}
+                        onChange={(e) => setEditingBank({ ...editingBank, bankHolder: e.target.value })}
+                        placeholder="Atas Nama"
+                        maxLength={LIMITS.BANK_HOLDER_MAX}
+                        required
+                        className="h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editingBank.active}
+                          onChange={(e) => setEditingBank({ ...editingBank, active: e.target.checked })}
+                          className="accent-emerald-600"
+                        />
+                        Aktif (tampil di formulir deposit pembeli)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingBank(null)}
+                          className="px-3 py-1.5 text-xs text-slate-600 border border-slate-300 rounded-lg bg-white hover:bg-slate-50"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingBank}
+                          className="px-4 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
+                        >
+                          {savingBank ? 'Menyimpan...' : 'Simpan'}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {banks.map((b) => (
+                    <div key={b.id} className="p-4 rounded-xl border border-slate-200 bg-white flex flex-col justify-between gap-3">
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-sm text-slate-900">{b.bankName}</span>
+                          <span className={`text-[11px] font-medium ${b.active ? 'text-emerald-700' : 'text-slate-400'}`}>
+                            {b.active ? 'Aktif' : 'Nonaktif'}
+                          </span>
+                        </div>
+                        <div className="font-mono text-sm font-semibold text-blue-700 tabular-nums mt-1">
+                          {b.bankAccount}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5">a.n {b.bankHolder}</div>
+                      </div>
+                      <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingBank({
+                              id: b.id,
+                              bankName: b.bankName,
+                              bankAccount: b.bankAccount,
+                              bankHolder: b.bankHolder,
+                              active: b.active,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 border border-slate-200 rounded-md hover:bg-slate-50"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteBank(b)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 border border-rose-200 rounded-md hover:bg-rose-50"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Hapus
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6">
+                <h2 className="text-base font-semibold text-slate-900 mb-4">Pengaturan Kurs &amp; Komisi</h2>
+                <form onSubmit={handleSaveSettings} className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-2xl">
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-medium text-slate-600">Nama Usaha</span>
+                    <input
+                      type="text"
+                      value={bizName}
+                      onChange={(e) => setBizName(e.target.value)}
+                      required
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
+                    />
+                  </label>
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-medium text-slate-600">Kurs Default (IDR / SAR)</span>
+                    <input
+                      type="number"
+                      min={LIMITS.MIN_KURS}
+                      max={LIMITS.MAX_KURS}
+                      value={defaultKurs}
+                      onChange={(e) => setDefaultKurs(e.target.value)}
+                      required
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
+                    />
+                  </label>
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-medium text-slate-600">Komisi Sales (%)</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max={LIMITS.MAX_COMMISSION}
+                      step="0.1"
+                      value={commRate}
+                      onChange={(e) => setCommRate(e.target.value)}
+                      required
+                      className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
+                    />
+                  </label>
+                  <div className="sm:col-span-3">
+                    <button
+                      type="submit"
+                      disabled={savingSettings}
+                      className="px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      {savingSettings ? 'Menyimpan...' : 'Simpan Pengaturan'}
+                    </button>
+                  </div>
+                </form>
+              </section>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* MODALS */}
+      {viewProofOrder?.senderProofId && (
+        <ProofViewerModal
+          proofId={viewProofOrder.senderProofId}
+          title={`Bukti Penyerahan — ${viewProofOrder.id}`}
+          meta={`Penerima: ${viewProofOrder.customerName}`}
+          onClose={() => setViewProofOrder(null)}
+        />
+      )}
+
+      {viewProofTx?.proofId && (
+        <ProofViewerModal
+          proofId={viewProofTx.proofId}
+          title={`Bukti Deposit — ${viewProofTx.userName}`}
+          meta={`Nominal: ${fmtIDR(viewProofTx.amount)}`}
+          bankSnapshot={viewProofTx.bankSnapshot}
+          onClose={() => setViewProofTx(null)}
+        />
+      )}
+
+      {rejectTx && (
+        <Modal
+          title="Tolak Permintaan Deposit"
+          subtitle={`${rejectTx.userName} · ${fmtIDR(rejectTx.amount)}`}
+          onClose={() => setRejectTx(null)}
+        >
+          <div className="space-y-4">
+            <label className="block space-y-1.5">
+              <span className="text-xs font-medium text-slate-600">Alasan Penolakan</span>
+              <input
+                type="text"
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="Contoh: Dana belum masuk mutasi rekening"
+                maxLength={300}
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
+              />
+            </label>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRejectTx(null)}
+                className="px-4 py-2 text-sm text-slate-600 border border-slate-200 rounded-lg"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={busyTxId === rejectTx.id}
+                onClick={handleRejectConfirm}
+                className="px-4 py-2 text-sm font-semibold text-white bg-rose-600 rounded-lg hover:bg-rose-700 disabled:opacity-50"
+              >
+                Konfirmasi Tolak
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {showAddCustomer && (
+        <Modal title="Tambah Pembeli Manual" onClose={() => setShowAddCustomer(false)}>
+          <form onSubmit={handleAddCustomer} className="space-y-3">
+            <input
+              type="text"
+              value={custName}
+              onChange={(e) => setCustName(e.target.value)}
+              placeholder="Nama lengkap pembeli"
+              maxLength={LIMITS.NAME_MAX}
+              required
+              className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
+            />
+            <input
+              type="tel"
+              value={custPhone}
+              onChange={(e) => setCustPhone(e.target.value)}
+              placeholder="No. WhatsApp (08xxxxxxxxxx)"
+              required
+              className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
+            />
+            <select
+              value={custSalesId}
+              onChange={(e) => setCustSalesId(e.target.value)}
+              className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm bg-white"
+            >
+              <option value="">Sales default (Admin)</option>
+              {staffList
+                .filter((s) => s.active && (s.role === 'sales' || s.role === 'admin'))
+                .map((s) => (
+                  <option key={s.uid} value={s.uid}>
+                    {s.name}
+                  </option>
+                ))}
+            </select>
+            <input
+              type="text"
+              value={custNotes}
+              onChange={(e) => setCustNotes(e.target.value)}
+              placeholder="Catatan (opsional)"
+              maxLength={500}
+              className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowAddCustomer(false)} className="px-4 py-2 text-sm border border-slate-200 rounded-lg">
+                Batal
+              </button>
+              <button type="submit" disabled={savingCust} className="px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg">
+                {savingCust ? 'Menyimpan...' : 'Simpan'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {editingUser && (
+        <Modal
+          title="Atur Hak Akses Pengguna"
+          subtitle={editingUser.email}
+          onClose={() => setEditingUser(null)}
+        >
+          <form onSubmit={handleSaveUser} className="space-y-4">
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-600">Nama Lengkap</span>
+              <input
+                type="text"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                required
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-600">No. WhatsApp</span>
+              <input
+                type="tel"
+                value={editPhone}
+                onChange={(e) => setEditPhone(e.target.value)}
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-600">Peran (Role)</span>
+              <select
+                value={editRole}
+                disabled={editingUser.email === BOOTSTRAP_ADMIN_EMAIL}
+                onChange={(e) => setEditRole(e.target.value as UserRole)}
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm bg-white disabled:opacity-60"
+              >
+                <option value="pembeli">Pembeli</option>
+                <option value="sales">Sales</option>
+                <option value="pengirim">Pengirim / Kurir</option>
+                <option value="admin">Admin</option>
+              </select>
+            </label>
+            <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editActive}
+                disabled={editingUser.email === BOOTSTRAP_ADMIN_EMAIL}
+                onChange={(e) => setEditActive(e.target.checked)}
+                className="accent-emerald-600"
+              />
+              Akun Aktif
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setEditingUser(null)} className="px-4 py-2 text-sm border border-slate-200 rounded-lg">
+                Batal
+              </button>
+              <button type="submit" disabled={savingUser} className="px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg">
+                {savingUser ? 'Menyimpan...' : 'Simpan Perubahan'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {linkingUser && (
+        <Modal
+          title="Tautkan Akun Google ke Data Pembeli"
+          subtitle={`${linkingUser.name} (${linkingUser.email})`}
+          onClose={() => setLinkingUser(null)}
+        >
+          <div className="space-y-4">
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Pilih data pembeli (CRM) berdasarkan nomor WhatsApp yang telah diverifikasi. Semua riwayat pesanan dan transaksi pembeli tersebut akan otomatis tersinkron ke akun Google ini.
+            </p>
+            <select
+              value={selectedLinkCustId}
+              onChange={(e) => setSelectedLinkCustId(e.target.value)}
+              className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm bg-white"
+            >
+              <option value="">Pilih profil pembeli...</option>
+              {customers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} · {c.phone} (Saldo {fmtIDR(c.balanceIdr)})
+                </option>
+              ))}
+            </select>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setLinkingUser(null)} className="px-4 py-2 text-sm border border-slate-200 rounded-lg">
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={!selectedLinkCustId || linkingBusy}
+                onClick={handleLinkCustomer}
+                className="px-4 py-2 text-sm font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {linkingBusy ? 'Menautkan...' : 'Tautkan & Sinkronkan'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function RowKV({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-slate-400">{label}</span>
+      <span className="font-mono font-semibold text-white tabular-nums">{value}</span>
+    </div>
+  );
+}

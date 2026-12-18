@@ -1,0 +1,6 @@
+{
+  "name": "AUFA Exchange — IDR ⇄ SAR",
+  "description": "Sistem penukaran Rupiah (IDR) ke Riyal Saudi (SAR) multi-rekening dengan database Firestore, autentikasi Google Sign-In, auto-registrasi pembeli pertama, dan proteksi transaksi atomik.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

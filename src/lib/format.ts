@@ -1,0 +1,221 @@
+import type { Timestamp } from 'firebase/firestore';
+import { LIMITS, type CurrencyCode, type OrderRecord } from '../types';
+
+export function fmtNum(n: number | undefined | null): string {
+  return Number(n || 0).toLocaleString('id-ID');
+}
+
+export function fmtIDR(n: number | undefined | null): string {
+  return 'Rp ' + Math.round(Number(n || 0)).toLocaleString('id-ID');
+}
+
+export function fmtSAR(n: number | undefined | null): string {
+  return (
+    Number(n || 0).toLocaleString('id-ID', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }) + ' SAR'
+  );
+}
+
+export function toMillis(t: Timestamp | number | null | undefined): number {
+  if (!t) return 0;
+  if (typeof t === 'number') return t;
+  if (typeof t.toMillis === 'function') return t.toMillis();
+  return 0;
+}
+
+export function fmtDT(t: Timestamp | number | null | undefined): string {
+  const ms = toMillis(t);
+  if (!ms) return '—';
+  return new Date(ms).toLocaleString('id-ID', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+  });
+}
+
+export function todayStr(): string {
+  const d = new Date();
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+  return `${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`;
+}
+
+export function normalizePhone(raw: string | undefined | null): string {
+  let p = String(raw || '').replace(/[^0-9]/g, '');
+  if (p.startsWith('00')) p = p.slice(2);
+  if (p.startsWith('0')) p = '62' + p.slice(1);
+  return p.slice(0, LIMITS.PHONE_MAX);
+}
+
+export function isValidNormalizedPhone(p: string): boolean {
+  return /^[0-9]{8,18}$/.test(p);
+}
+
+export function computeEquivalent(nominal: number, currency: CurrencyCode, kurs: number) {
+  const safeNominal = Number(nominal) || 0;
+  const safeKurs = Number(kurs) || 0;
+  if (safeNominal <= 0 || safeKurs <= 0) return { idr: 0, sar: 0 };
+  if (currency === 'IDR') {
+    return {
+      idr: Math.round(safeNominal),
+      sar: Math.max(0.01, Number((safeNominal / safeKurs).toFixed(2))),
+    };
+  }
+  return {
+    idr: Math.max(1, Math.round(safeNominal * safeKurs)),
+    sar: Number(safeNominal.toFixed(2)),
+  };
+}
+
+/**
+ * Safe WhatsApp link generator — strictly allows digits-only target and https://wa.me scheme.
+ */
+export function waLink(phone: string | undefined | null, message: string): string | null {
+  const p = normalizePhone(phone);
+  if (!isValidNormalizedPhone(p)) return null;
+  return `https://wa.me/${p}?text=${encodeURIComponent(message)}`;
+}
+
+export function buildBuyerMessage(o: OrderRecord): string {
+  const eqText = o.currency === 'SAR' ? fmtIDR(o.equivalentIdr) : fmtSAR(o.equivalentSar);
+  const payText =
+    o.paymentStatus === 'paid_balance'
+      ? 'Lunas via Saldo'
+      : o.paymentStatus === 'refunded'
+        ? 'Saldo Dikembalikan (Refund)'
+        : 'Menunggu Pembayaran';
+  return [
+    'BISMILLAH',
+    `No. Order: ${o.id}`,
+    `TGL: ${o.date}`,
+    `Customer: ${o.customerName}`,
+    `Nominal: ${fmtNum(o.nominal)} ${o.currency} (≈ ${eqText})`,
+    `Tujuan: ${o.tujuan || '-'}`,
+    `Reservasi: ${o.reservasi || '-'}`,
+    `Kurs: ${fmtNum(o.kurs)} / SAR`,
+    `Ongkir: ${o.ongkir || '-'}`,
+    `Status Transfer: ${o.statusTransfer}`,
+    `Pembayaran: ${payText}`,
+    `Sales: ${o.salesName}`,
+    `Keterangan: ${o.keterangan || '-'}`,
+    '-------------',
+  ].join('\n');
+}
+
+export function buildBuyerReply(o: OrderRecord): string {
+  return [
+    'KONFIRMASI PESANAN',
+    `No. Order: ${o.id}`,
+    `TGL: ${o.date}`,
+    `Customer: ${o.customerName}`,
+    `Nominal: ${fmtNum(o.nominal)} ${o.currency}`,
+    `Kurs: ${fmtNum(o.kurs)} / SAR`,
+    `Tujuan: ${o.tujuan || '-'}`,
+    `Status Transfer: ${o.statusTransfer}`,
+    `Sales: ${o.salesName}`,
+    '-------------',
+    'Saya konfirmasi detail pesanan di atas. Mohon segera diproses.',
+  ].join('\n');
+}
+
+export function buildSenderMessage(o: OrderRecord): string {
+  const eqText = o.currency === 'SAR' ? fmtIDR(o.equivalentIdr) : fmtSAR(o.equivalentSar);
+  return [
+    'TUGAS PENGIRIMAN',
+    `No. Order: ${o.id}`,
+    `TGL: ${o.date}`,
+    `Penerima: ${o.customerName}`,
+    `Nominal: ${fmtNum(o.nominal)} ${o.currency} (≈ ${eqText})`,
+    `Tujuan: ${o.tujuan || '-'}`,
+    `Reservasi: ${o.reservasi || '-'}`,
+    `Ongkir: ${o.ongkir || '-'}`,
+    `Status Transfer: ${o.statusTransfer}`,
+    `Sales: ${o.salesName}`,
+    `Keterangan: ${o.keterangan || '-'}`,
+    '-------------',
+    'Mohon unggah bukti penyerahan di aplikasi setelah pengiriman selesai.',
+  ].join('\n');
+}
+
+export function buildSenderReply(o: OrderRecord): string {
+  return [
+    'KONFIRMASI PENGIRIMAN',
+    `No. Order: ${o.id}`,
+    `TGL: ${o.date}`,
+    `Penerima: ${o.customerName}`,
+    `Nominal: ${fmtNum(o.nominal)} ${o.currency}`,
+    `Tujuan: ${o.tujuan || '-'}`,
+    '-------------',
+    'Pengiriman telah selesai dan bukti penyerahan sudah diunggah. Mohon diverifikasi.',
+  ].join('\n');
+}
+
+export function makeId(prefix: string): string {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function'
+      ? Array.from(crypto.getRandomValues(new Uint8Array(4)))
+          .map((b) => b.toString(36).padStart(2, '0'))
+          .join('')
+          .toUpperCase()
+          .slice(0, 6)
+      : Math.random().toString(36).slice(2, 8).toUpperCase();
+  return `${prefix}-${Date.now().toString(36).toUpperCase()}-${rand}`;
+}
+
+export function safeDataUrl(url: string | undefined | null): string | null {
+  if (!url) return null;
+  if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(url)) return url;
+  return null;
+}
+
+/**
+ * Re-encodes uploaded image onto canvas as JPEG/WebP, stripping EXIF/metadata
+ * and blocking SVG/HTML XSS payloads while keeping Firestore payload compact.
+ */
+export async function compressImageSecure(file: File): Promise<{ dataUrl: string; mimeType: 'image/jpeg' }> {
+  const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+  if (!allowedTypes.includes(file.type.toLowerCase())) {
+    throw new Error('Hanya file gambar JPG, PNG, atau WebP yang diperbolehkan.');
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error('Ukuran file maksimal 5 MB.');
+  }
+
+  const rawUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('File bukan gambar valid.'));
+    el.src = rawUrl;
+  });
+
+  const maxDims = [720, 560, 440, 340];
+  const qualities = [0.68, 0.56, 0.45, 0.36];
+
+  for (let i = 0; i < maxDims.length; i++) {
+    const maxDim = maxDims[i];
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Browser tidak mendukung kompresi gambar.');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    const dataUrl = canvas.toDataURL('image/jpeg', qualities[i]);
+    if (dataUrl.length <= LIMITS.PROOF_DATA_URL_MAX) {
+      return { dataUrl, mimeType: 'image/jpeg' };
+    }
+  }
+
+  throw new Error('Gambar terlalu kompleks untuk dikompres. Gunakan foto lebih kecil.');
+}

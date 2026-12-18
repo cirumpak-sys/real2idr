@@ -1,0 +1,537 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened primitive helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPhone(p) {
+      return p is string && p.size() >= 8 && p.size() <= 18 && p.matches('^[0-9]+$');
+    }
+
+    function isBootstrapAdminEmail() {
+      return isVerifiedUser() && request.auth.token.email == 'cirumpak@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'cirumpak@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isUserActive() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        userDoc().data.active == true;
+    }
+
+    function isSales() {
+      return isVerifiedUser() && isUserActive() && userDoc().data.role == 'sales';
+    }
+
+    function isPengirim() {
+      return isVerifiedUser() && isUserActive() && userDoc().data.role == 'pengirim';
+    }
+
+    function isStaff() {
+      return isAdmin() || isSales() || isPengirim();
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidUser(data, uid) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'phone', 'role', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'email', 'phone', 'role', 'customerId', 'active', 'photoURL', 'createdAt', 'updatedAt']) &&
+        data.uid == uid &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.phone is string && data.phone.size() <= 20 && data.phone.matches('^[0-9]*$') &&
+        data.role in ['admin', 'sales', 'pembeli', 'pengirim'] &&
+        data.active is bool &&
+        (!('customerId' in data) || data.customerId == null || isValidPhone(data.customerId)) &&
+        (!('photoURL' in data) || data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt', 'grantedBy']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedAt', 'grantedBy']) &&
+        data.uid == uid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.grantedAt is timestamp &&
+        data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128;
+    }
+
+    function isValidStaffDirectory(data, uid) {
+      return data.keys().hasAll(['uid', 'name', 'role', 'phone', 'active', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'role', 'phone', 'active', 'updatedAt']) &&
+        data.uid == uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.role in ['admin', 'sales', 'pengirim'] &&
+        data.phone is string && data.phone.size() <= 20 && data.phone.matches('^[0-9]*$') &&
+        data.active is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data, customerId) {
+      return data.keys().hasAll(['id', 'name', 'phone', 'balanceIdr', 'totalOrders', 'totalVolumeIdr', 'autoRegistered', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'phone', 'linkedUid', 'assignedSalesId', 'assignedSalesName', 'balanceIdr', 'totalOrders', 'totalVolumeIdr', 'firstOrderId', 'autoRegistered', 'notes', 'active', 'createdBy', 'lastOrderAt', 'createdAt', 'updatedAt']) &&
+        data.id == customerId &&
+        isValidPhone(data.id) &&
+        data.phone == customerId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        (!('linkedUid' in data) || data.linkedUid == null || (data.linkedUid is string && data.linkedUid.size() <= 128)) &&
+        (!('assignedSalesId' in data) || data.assignedSalesId == null || (data.assignedSalesId is string && data.assignedSalesId.size() <= 128)) &&
+        (!('assignedSalesName' in data) || data.assignedSalesName == null || (data.assignedSalesName is string && data.assignedSalesName.size() <= 100)) &&
+        data.balanceIdr is number && data.balanceIdr >= 0 && data.balanceIdr <= 50000000000 &&
+        data.totalOrders is number && data.totalOrders >= 0 && data.totalOrders <= 1000000 &&
+        data.totalVolumeIdr is number && data.totalVolumeIdr >= 0 && data.totalVolumeIdr <= 5000000000000 &&
+        (!('firstOrderId' in data) || data.firstOrderId == null || (data.firstOrderId is string && data.firstOrderId.size() <= 64)) &&
+        data.autoRegistered is bool &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 500)) &&
+        data.active is bool &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        (!('lastOrderAt' in data) || data.lastOrderAt == null || data.lastOrderAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBank(data, bankId) {
+      return data.keys().hasAll(['id', 'bankName', 'bankAccount', 'bankHolder', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'bankName', 'bankAccount', 'bankHolder', 'active', 'createdAt', 'updatedAt']) &&
+        data.id == bankId &&
+        data.bankName is string && data.bankName.size() >= 2 && data.bankName.size() <= 60 &&
+        data.bankAccount is string && data.bankAccount.size() >= 5 && data.bankAccount.size() <= 40 && data.bankAccount.matches('^[0-9\\-\\s]+$') &&
+        data.bankHolder is string && data.bankHolder.size() >= 2 && data.bankHolder.size() <= 120 &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['commissionRate', 'defaultKurs', 'businessName', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['commissionRate', 'defaultKurs', 'businessName', 'updatedBy', 'updatedAt']) &&
+        data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 25 &&
+        data.defaultKurs is number && data.defaultKurs >= 100 && data.defaultKurs <= 100000 &&
+        data.businessName is string && data.businessName.size() >= 2 && data.businessName.size() <= 100 &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrderTransition(fromStatus, toStatus) {
+      return fromStatus == toStatus ||
+        (fromStatus == 'pending' && toStatus in ['processing', 'cancelled']) ||
+        (fromStatus == 'processing' && toStatus in ['sent', 'cancelled']) ||
+        (fromStatus == 'sent' && toStatus == 'completed');
+    }
+
+    function isValidOrder(data, orderId) {
+      return data.keys().hasAll([
+          'id', 'date', 'customerId', 'customerName', 'buyerPhone', 'nominal', 'currency',
+          'kurs', 'equivalentIdr', 'equivalentSar', 'tujuan', 'reservasi', 'ongkir',
+          'statusTransfer', 'paymentStatus', 'paidFromBalanceIdr', 'salesId', 'salesName',
+          'salesPhone', 'senderPhone', 'keterangan', 'status', 'hasSenderProof',
+          'createdBy', 'createdByRole', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'date', 'customerId', 'customerName', 'buyerUid', 'buyerPhone', 'nominal', 'currency',
+          'kurs', 'equivalentIdr', 'equivalentSar', 'tujuan', 'reservasi', 'ongkir',
+          'statusTransfer', 'paymentStatus', 'paidFromBalanceIdr', 'salesId', 'salesName',
+          'salesPhone', 'senderId', 'senderName', 'senderPhone', 'keterangan', 'status',
+          'hasSenderProof', 'senderProofId', 'senderProofAt',
+          'createdBy', 'createdByRole', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == orderId &&
+        data.date is string && data.date.size() >= 3 && data.date.size() <= 40 &&
+        isValidPhone(data.customerId) &&
+        data.buyerPhone == data.customerId &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
+        (!('buyerUid' in data) || data.buyerUid == null || (data.buyerUid is string && data.buyerUid.size() <= 128)) &&
+        data.nominal is number && data.nominal > 0 && data.nominal <= 50000000000 &&
+        data.currency in ['SAR', 'IDR'] &&
+        data.kurs is number && data.kurs >= 100 && data.kurs <= 100000 &&
+        data.equivalentIdr is number && data.equivalentIdr > 0 && data.equivalentIdr <= 50000000000 &&
+        data.equivalentSar is number && data.equivalentSar > 0 && data.equivalentSar <= 50000000 &&
+        data.tujuan is string && data.tujuan.size() <= 160 &&
+        data.reservasi is string && data.reservasi.size() <= 120 &&
+        data.ongkir is string && data.ongkir.size() <= 80 &&
+        data.statusTransfer in ['mix', 'lunas', 'dp', 'belum', 'cicilan'] &&
+        data.paymentStatus in ['unpaid', 'paid_balance', 'refunded'] &&
+        data.paidFromBalanceIdr is number && data.paidFromBalanceIdr >= 0 && data.paidFromBalanceIdr <= 50000000000 &&
+        (
+          (data.paymentStatus == 'unpaid' && data.paidFromBalanceIdr == 0) ||
+          (data.paymentStatus == 'paid_balance' && data.paidFromBalanceIdr == data.equivalentIdr) ||
+          (data.paymentStatus == 'refunded' && data.paidFromBalanceIdr == 0)
+        ) &&
+        data.salesId is string && data.salesId.size() >= 1 && data.salesId.size() <= 128 &&
+        data.salesName is string && data.salesName.size() >= 1 && data.salesName.size() <= 100 &&
+        data.salesPhone is string && data.salesPhone.size() <= 20 &&
+        (!('senderId' in data) || data.senderId == null || (data.senderId is string && data.senderId.size() <= 128)) &&
+        (!('senderName' in data) || data.senderName == null || (data.senderName is string && data.senderName.size() <= 100)) &&
+        data.senderPhone is string && data.senderPhone.size() <= 20 &&
+        data.keterangan is string && data.keterangan.size() <= 500 &&
+        data.status in ['pending', 'processing', 'sent', 'completed', 'cancelled'] &&
+        data.hasSenderProof is bool &&
+        (!('senderProofId' in data) || data.senderProofId == null || isValidId(data.senderProofId)) &&
+        (!('senderProofAt' in data) || data.senderProofAt == null || data.senderProofAt is timestamp) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.createdByRole in ['admin', 'sales'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, txId) {
+      return data.keys().hasAll([
+          'id', 'customerId', 'userName', 'type', 'direction', 'amount', 'method',
+          'status', 'note', 'idempotencyKey', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'customerId', 'buyerUid', 'userName', 'type', 'direction', 'amount', 'method',
+          'status', 'note', 'rejectReason', 'orderId', 'proofId', 'bankId', 'bankSnapshot',
+          'idempotencyKey', 'createdBy', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == txId &&
+        isValidPhone(data.customerId) &&
+        (!('buyerUid' in data) || data.buyerUid == null || (data.buyerUid is string && data.buyerUid.size() <= 128)) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+        data.type in ['deposit', 'order_payment', 'adjustment', 'refund'] &&
+        data.direction in ['credit', 'debit'] &&
+        data.amount is number && data.amount > 0 && data.amount <= 50000000000 &&
+        data.method in ['transfer', 'ewallet', 'cash', 'saldo', 'system'] &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.note is string && data.note.size() <= 400 &&
+        (!('rejectReason' in data) || data.rejectReason == null || (data.rejectReason is string && data.rejectReason.size() <= 300)) &&
+        (!('orderId' in data) || data.orderId == null || isValidId(data.orderId)) &&
+        (!('proofId' in data) || data.proofId == null || isValidId(data.proofId)) &&
+        (!('bankId' in data) || data.bankId == null || isValidId(data.bankId)) &&
+        (!('bankSnapshot' in data) || data.bankSnapshot == null || (
+          data.bankSnapshot is map &&
+          data.bankSnapshot.keys().hasAll(['id', 'bankName', 'bankAccount', 'bankHolder']) &&
+          data.bankSnapshot.keys().hasOnly(['id', 'bankName', 'bankAccount', 'bankHolder']) &&
+          isValidId(data.bankSnapshot.id) &&
+          data.bankSnapshot.bankName is string && data.bankSnapshot.bankName.size() <= 60 &&
+          data.bankSnapshot.bankAccount is string && data.bankSnapshot.bankAccount.size() <= 40 &&
+          data.bankSnapshot.bankHolder is string && data.bankSnapshot.bankHolder.size() <= 120
+        )) &&
+        data.idempotencyKey is string && data.idempotencyKey.size() >= 6 && data.idempotencyKey.size() <= 80 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        (!('reviewedBy' in data) || data.reviewedBy == null || (data.reviewedBy is string && data.reviewedBy.size() <= 128)) &&
+        (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProof(data, proofId) {
+      return data.keys().hasAll(['id', 'kind', 'dataUrl', 'mimeType', 'uploadedBy', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'kind', 'dataUrl', 'mimeType', 'uploadedBy', 'buyerUid', 'salesId', 'senderId', 'orderId', 'createdAt']) &&
+        data.id == proofId &&
+        data.kind in ['deposit_proof', 'delivery_proof'] &&
+        data.mimeType in ['image/jpeg', 'image/png', 'image/webp'] &&
+        data.dataUrl is string && data.dataUrl.size() >= 30 && data.dataUrl.size() <= 300000 &&
+        data.dataUrl.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$') &&
+        data.uploadedBy is string && data.uploadedBy.size() >= 1 && data.uploadedBy.size() <= 128 &&
+        (!('buyerUid' in data) || data.buyerUid == null || (data.buyerUid is string && data.buyerUid.size() <= 128)) &&
+        (!('salesId' in data) || data.salesId == null || (data.salesId is string && data.salesId.size() <= 128)) &&
+        (!('senderId' in data) || data.senderId == null || (data.senderId is string && data.senderId.size() <= 128)) &&
+        (!('orderId' in data) || data.orderId == null || isValidId(data.orderId)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll(['id', 'action', 'category', 'details', 'byUid', 'byName', 'byRole', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'action', 'category', 'details', 'entityId', 'byUid', 'byName', 'byRole', 'createdAt']) &&
+        data.id == logId &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
+        data.category in ['auth', 'order', 'payment', 'customer', 'bank', 'user', 'settings'] &&
+        data.details is string && data.details.size() <= 500 &&
+        (!('entityId' in data) || data.entityId == null || (data.entityId is string && data.entityId.size() <= 80)) &&
+        data.byUid is string && data.byUid.size() >= 1 && data.byUid.size() <= 128 &&
+        data.byName is string && data.byName.size() >= 1 && data.byName.size() <= 100 &&
+        data.byRole in ['admin', 'sales', 'pembeli', 'pengirim'] &&
+        data.createdAt is timestamp;
+    }
+
+    // 4. Collections
+
+    // Users (PII protected: owner or admin only)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isVerifiedUser() && isValidUser(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          (request.auth.uid == uid && incoming().email == request.auth.token.email && (
+            (isBootstrapAdminEmail() && incoming().role == 'admin' && incoming().active == true) ||
+            (incoming().role == 'pembeli' && (!('customerId' in incoming()) || incoming().customerId == null) && incoming().active == true)
+          )) ||
+          isAdmin()
+        );
+      allow update: if isValidId(uid) && isVerifiedUser() && isValidUser(incoming(), uid) &&
+        incoming().updatedAt == request.time &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          (request.auth.uid == uid &&
+            incoming().role == existing().role &&
+            incoming().active == existing().active &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'photoURL', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // Admin role markers
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isVerifiedUser() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isValidAdminRecord(incoming(), uid) &&
+        incoming().grantedAt == request.time && (
+          (isBootstrapAdminEmail() && uid == request.auth.uid && incoming().grantedBy == request.auth.uid && incoming().email == request.auth.token.email) ||
+          (isAdmin() && incoming().grantedBy == request.auth.uid)
+        );
+      allow update: if false;
+      allow delete: if isValidId(uid) && isAdmin() && uid != request.auth.uid;
+    }
+
+    // Staff Directory (only admin/sales/pengirim can read)
+    match /staffDirectory/{uid} {
+      allow get: if isValidId(uid) && isStaff();
+      allow list: if isStaff();
+      allow create: if isValidId(uid) && isVerifiedUser() && isValidStaffDirectory(incoming(), uid) &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || (isBootstrapAdminEmail() && uid == request.auth.uid && incoming().role == 'admin'));
+      allow update: if isValidId(uid) && isAdmin() && isValidStaffDirectory(incoming(), uid) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // Customers CRM (auto-registered on first purchase by Admin or Sales)
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && isVerifiedUser() && (
+        isAdmin() || isSales() || existing().linkedUid == request.auth.uid
+      );
+      allow list: if isAdmin() || isSales() || (isVerifiedUser() && resource.data.linkedUid == request.auth.uid);
+      allow create: if isValidId(customerId) && isVerifiedUser() && isValidCustomer(incoming(), customerId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && incoming().createdBy == request.auth.uid) ||
+          (isSales() &&
+            incoming().createdBy == request.auth.uid &&
+            incoming().balanceIdr == 0 &&
+            (!('linkedUid' in incoming()) || incoming().linkedUid == null) &&
+            incoming().assignedSalesId == request.auth.uid &&
+            incoming().autoRegistered == true &&
+            incoming().totalOrders == 1)
+        );
+      allow update: if isValidId(customerId) && isVerifiedUser() && isValidCustomer(incoming(), customerId) &&
+        incoming().updatedAt == request.time &&
+        incoming().id == existing().id &&
+        incoming().phone == existing().phone &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().createdBy == existing().createdBy && (
+          isAdmin() ||
+          (isSales() &&
+            incoming().balanceIdr == existing().balanceIdr &&
+            incoming().totalOrders == existing().totalOrders + 1 &&
+            incoming().totalVolumeIdr >= existing().totalVolumeIdr &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'totalOrders', 'totalVolumeIdr', 'lastOrderAt', 'updatedAt', 'notes']))
+        );
+      allow delete: if false;
+    }
+
+    // Multi-bank receiving accounts
+    match /banks/{bankId} {
+      allow get: if isValidId(bankId) && isVerifiedUser();
+      allow list: if isVerifiedUser();
+      allow create: if isValidId(bankId) && isAdmin() && isValidBank(incoming(), bankId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(bankId) && isAdmin() && isValidBank(incoming(), bankId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(bankId) && isAdmin();
+    }
+
+    // Global settings
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'global' && isVerifiedUser();
+      allow list: if false;
+      allow create, update: if isValidId(settingId) && settingId == 'global' && isAdmin() &&
+        isValidSettings(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Orders (strict RBAC + state machine + terminal state lock)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isVerifiedUser() && (
+        isAdmin() ||
+        existing().salesId == request.auth.uid ||
+        existing().senderId == request.auth.uid ||
+        existing().buyerUid == request.auth.uid
+      );
+      allow list: if isAdmin() ||
+        (isVerifiedUser() && (
+          resource.data.salesId == request.auth.uid ||
+          resource.data.senderId == request.auth.uid ||
+          resource.data.buyerUid == request.auth.uid
+        ));
+      allow create: if isValidId(orderId) && isVerifiedUser() && isValidOrder(incoming(), orderId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().createdBy == request.auth.uid &&
+        existsAfter(/databases/$(database)/documents/customers/$(incoming().customerId)) && (
+          (isAdmin() && incoming().createdByRole == 'admin' && incoming().status == 'pending') ||
+          (isSales() &&
+            incoming().createdByRole == 'sales' &&
+            incoming().salesId == request.auth.uid &&
+            incoming().status == 'pending' &&
+            incoming().paymentStatus == 'unpaid' &&
+            incoming().paidFromBalanceIdr == 0 &&
+            incoming().hasSenderProof == false &&
+            (!('senderId' in incoming()) || incoming().senderId == null) &&
+            (!('senderProofId' in incoming()) || incoming().senderProofId == null))
+        );
+      allow update: if isValidId(orderId) && isVerifiedUser() && isValidOrder(incoming(), orderId) &&
+        incoming().updatedAt == request.time &&
+        incoming().id == existing().id &&
+        incoming().customerId == existing().customerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdByRole == existing().createdByRole &&
+        isValidOrderTransition(existing().status, incoming().status) && (
+          (isAdmin() && (
+            (existing().status in ['completed', 'cancelled'] && incoming().diff(existing()).affectedKeys().hasOnly(['buyerUid', 'updatedAt'])) ||
+            !(existing().status in ['completed', 'cancelled'])
+          )) ||
+          (isPengirim() &&
+            existing().senderId == request.auth.uid &&
+            existing().status == 'processing' &&
+            incoming().status == 'sent' &&
+            incoming().hasSenderProof == true &&
+            incoming().senderProofId is string &&
+            existsAfter(/databases/$(database)/documents/proofs/$(incoming().senderProofId)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'hasSenderProof', 'senderProofId', 'senderProofAt', 'updatedAt'])) ||
+          (isSales() &&
+            existing().salesId == request.auth.uid &&
+            existing().status == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['keterangan', 'tujuan', 'reservasi', 'ongkir', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // Transactions (financial ledger — immutable after approval/rejection)
+    match /transactions/{txId} {
+      allow get: if isValidId(txId) && isVerifiedUser() && (
+        isAdmin() ||
+        existing().buyerUid == request.auth.uid ||
+        existing().createdBy == request.auth.uid
+      );
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.buyerUid == request.auth.uid);
+      allow create: if isValidId(txId) && isVerifiedUser() && isValidTransaction(incoming(), txId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().createdBy == request.auth.uid && (
+          isAdmin() ||
+          (incoming().type == 'deposit' &&
+            incoming().direction == 'credit' &&
+            incoming().status == 'pending' &&
+            incoming().amount <= 500000000 &&
+            incoming().buyerUid == request.auth.uid &&
+            (!('reviewedBy' in incoming()) || incoming().reviewedBy == null) &&
+            (!('reviewedAt' in incoming()) || incoming().reviewedAt == null) &&
+            (!('orderId' in incoming()) || incoming().orderId == null) &&
+            incoming().bankId is string &&
+            exists(/databases/$(database)/documents/banks/$(incoming().bankId)) &&
+            get(/databases/$(database)/documents/banks/$(incoming().bankId)).data.active == true &&
+            incoming().proofId is string &&
+            existsAfter(/databases/$(database)/documents/proofs/$(incoming().proofId)) &&
+            exists(/databases/$(database)/documents/customers/$(incoming().customerId)) &&
+            get(/databases/$(database)/documents/customers/$(incoming().customerId)).data.linkedUid == request.auth.uid)
+        );
+      allow update: if isValidId(txId) && isAdmin() && isValidTransaction(incoming(), txId) &&
+        incoming().updatedAt == request.time &&
+        incoming().id == existing().id &&
+        incoming().customerId == existing().customerId &&
+        incoming().type == existing().type &&
+        incoming().direction == existing().direction &&
+        incoming().amount == existing().amount &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt && (
+          (existing().status == 'pending' &&
+            incoming().status in ['approved', 'rejected'] &&
+            incoming().reviewedBy == request.auth.uid &&
+            incoming().reviewedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewedAt', 'rejectReason', 'note', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['buyerUid', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // Isolated proof images (no list, no update, no delete)
+    match /proofs/{proofId} {
+      allow get: if isValidId(proofId) && isVerifiedUser() && (
+        isAdmin() ||
+        existing().uploadedBy == request.auth.uid ||
+        existing().buyerUid == request.auth.uid ||
+        existing().salesId == request.auth.uid ||
+        existing().senderId == request.auth.uid
+      );
+      allow list: if false;
+      allow create: if isValidId(proofId) && isVerifiedUser() && isValidProof(incoming(), proofId) &&
+        incoming().uploadedBy == request.auth.uid &&
+        incoming().createdAt == request.time && (
+          (incoming().kind == 'deposit_proof' && incoming().buyerUid == request.auth.uid) ||
+          (incoming().kind == 'delivery_proof' &&
+            incoming().orderId is string &&
+            exists(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+            (isAdmin() || (isPengirim() && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.senderId == request.auth.uid)))
+        );
+      allow update, delete: if false;
+    }
+
+    // Append-only audit logs
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isVerifiedUser() && isValidAuditLog(incoming(), logId) &&
+        incoming().byUid == request.auth.uid &&
+        incoming().createdAt == request.time && (
+          (isAdmin() && incoming().byRole == 'admin') ||
+          (!isAdmin() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            incoming().byRole == userDoc().data.role)
+        );
+      allow update, delete: if false;
+    }
+  }
+}

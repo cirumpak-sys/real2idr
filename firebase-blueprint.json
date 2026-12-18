@@ -1,0 +1,226 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated user profile with RBAC role and optional linked customer ID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 20, "pattern": "^[0-9]*$" },
+        "role": { "type": "string", "enum": ["admin", "sales", "pembeli", "pengirim"] },
+        "customerId": { "type": "string", "maxLength": 20 },
+        "active": { "type": "boolean" },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "email", "phone", "role", "active", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Marker document granting verified admin privileges.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "grantedAt": { "type": "string", "format": "date-time" },
+        "grantedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "email", "grantedAt", "grantedBy"]
+    },
+    "StaffDirectoryEntry": {
+      "title": "StaffDirectoryEntry",
+      "description": "Staff roster visible only to admins, sales, and senders for assignment.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["admin", "sales", "pengirim"] },
+        "phone": { "type": "string", "maxLength": 20, "pattern": "^[0-9]*$" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "role", "phone", "active", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Buyer CRM profile keyed by normalized WhatsApp phone, auto-created on first purchase.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 8, "maxLength": 18, "pattern": "^[0-9]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "minLength": 8, "maxLength": 18, "pattern": "^[0-9]+$" },
+        "linkedUid": { "type": "string", "maxLength": 128 },
+        "assignedSalesId": { "type": "string", "maxLength": 128 },
+        "assignedSalesName": { "type": "string", "maxLength": 100 },
+        "balanceIdr": { "type": "number" },
+        "totalOrders": { "type": "number" },
+        "totalVolumeIdr": { "type": "number" },
+        "firstOrderId": { "type": "string", "maxLength": 64 },
+        "autoRegistered": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "lastOrderAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "phone", "balanceIdr", "totalOrders", "totalVolumeIdr", "autoRegistered", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "BankAccount": {
+      "title": "BankAccount",
+      "description": "Company receiving bank account for buyer deposits.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bankName": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "bankAccount": { "type": "string", "minLength": 5, "maxLength": 40, "pattern": "^[0-9\\-\\s]+$" },
+        "bankHolder": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "bankName", "bankAccount", "bankHolder", "active", "createdAt", "updatedAt"]
+    },
+    "GlobalSettings": {
+      "title": "GlobalSettings",
+      "description": "Global system configuration for commission rate and default exchange rate.",
+      "type": "object",
+      "properties": {
+        "commissionRate": { "type": "number" },
+        "defaultKurs": { "type": "number" },
+        "businessName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["commissionRate", "defaultKurs", "businessName", "updatedBy", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "IDR/SAR currency exchange order with strict state machine and payment tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "customerId": { "type": "string", "minLength": 8, "maxLength": 18, "pattern": "^[0-9]+$" },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "buyerUid": { "type": "string", "maxLength": 128 },
+        "buyerPhone": { "type": "string", "minLength": 8, "maxLength": 18, "pattern": "^[0-9]+$" },
+        "nominal": { "type": "number" },
+        "currency": { "type": "string", "enum": ["SAR", "IDR"] },
+        "kurs": { "type": "number" },
+        "equivalentIdr": { "type": "number" },
+        "equivalentSar": { "type": "number" },
+        "tujuan": { "type": "string", "maxLength": 160 },
+        "reservasi": { "type": "string", "maxLength": 120 },
+        "ongkir": { "type": "string", "maxLength": 80 },
+        "statusTransfer": { "type": "string", "enum": ["mix", "lunas", "dp", "belum", "cicilan"] },
+        "paymentStatus": { "type": "string", "enum": ["unpaid", "paid_balance", "refunded"] },
+        "paidFromBalanceIdr": { "type": "number" },
+        "salesId": { "type": "string", "maxLength": 128 },
+        "salesName": { "type": "string", "maxLength": 100 },
+        "salesPhone": { "type": "string", "maxLength": 20 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 100 },
+        "senderPhone": { "type": "string", "maxLength": 20 },
+        "keterangan": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "processing", "sent", "completed", "cancelled"] },
+        "hasSenderProof": { "type": "boolean" },
+        "senderProofId": { "type": "string", "maxLength": 64 },
+        "senderProofAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdByRole": { "type": "string", "enum": ["admin", "sales"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "date", "customerId", "customerName", "buyerPhone", "nominal", "currency",
+        "kurs", "equivalentIdr", "equivalentSar", "tujuan", "reservasi", "ongkir",
+        "statusTransfer", "paymentStatus", "paidFromBalanceIdr", "salesId", "salesName",
+        "salesPhone", "senderPhone", "keterangan", "status", "hasSenderProof",
+        "createdBy", "createdByRole", "createdAt", "updatedAt"
+      ]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Immutable financial ledger record for deposits, order payments, adjustments, and refunds.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerId": { "type": "string", "minLength": 8, "maxLength": 18, "pattern": "^[0-9]+$" },
+        "buyerUid": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "type": { "type": "string", "enum": ["deposit", "order_payment", "adjustment", "refund"] },
+        "direction": { "type": "string", "enum": ["credit", "debit"] },
+        "amount": { "type": "number" },
+        "method": { "type": "string", "enum": ["transfer", "ewallet", "cash", "saldo", "system"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "note": { "type": "string", "maxLength": 400 },
+        "rejectReason": { "type": "string", "maxLength": 300 },
+        "orderId": { "type": "string", "maxLength": 64 },
+        "proofId": { "type": "string", "maxLength": 64 },
+        "bankId": { "type": "string", "maxLength": 64 },
+        "bankSnapshot": { "type": "object" },
+        "idempotencyKey": { "type": "string", "maxLength": 80 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "customerId", "userName", "type", "direction", "amount", "method",
+        "status", "note", "idempotencyKey", "createdBy", "createdAt", "updatedAt"
+      ]
+    },
+    "ProofImage": {
+      "title": "ProofImage",
+      "description": "Isolated compressed image evidence for deposit transfers or delivery confirmations.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["deposit_proof", "delivery_proof"] },
+        "dataUrl": { "type": "string", "maxLength": 300000, "pattern": "^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$" },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp"] },
+        "uploadedBy": { "type": "string", "maxLength": 128 },
+        "buyerUid": { "type": "string", "maxLength": 128 },
+        "salesId": { "type": "string", "maxLength": 128 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "kind", "dataUrl", "mimeType", "uploadedBy", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only security and operations audit log.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["auth", "order", "payment", "customer", "bank", "user", "settings"] },
+        "details": { "type": "string", "maxLength": 500 },
+        "entityId": { "type": "string", "maxLength": 80 },
+        "byUid": { "type": "string", "maxLength": 128 },
+        "byName": { "type": "string", "maxLength": 100 },
+        "byRole": { "type": "string", "enum": ["admin", "sales", "pembeli", "pengirim"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "action", "category", "details", "byUid", "byName", "byRole", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": { "schema": { "$ref": "User" }, "description": "Private user account profiles with RBAC role." },
+    "/admins/{uid}": { "schema": { "$ref": "AdminRecord" }, "description": "Trusted admin role markers." },
+    "/staffDirectory/{uid}": { "schema": { "$ref": "StaffDirectoryEntry" }, "description": "Staff directory for assigning sales and senders." },
+    "/customers/{customerId}": { "schema": { "$ref": "Customer" }, "description": "Auto-registered buyer CRM keyed by normalized phone." },
+    "/banks/{bankId}": { "schema": { "$ref": "BankAccount" }, "description": "Multi-bank receiving accounts for deposits." },
+    "/settings/{settingId}": { "schema": { "$ref": "GlobalSettings" }, "description": "Global application settings (document id: global)." },
+    "/orders/{orderId}": { "schema": { "$ref": "Order" }, "description": "IDR to SAR exchange orders." },
+    "/transactions/{txId}": { "schema": { "$ref": "Transaction" }, "description": "Immutable financial transaction ledger." },
+    "/proofs/{proofId}": { "schema": { "$ref": "ProofImage" }, "description": "Isolated proof image storage." },
+    "/auditLogs/{logId}": { "schema": { "$ref": "AuditLog" }, "description": "Append-only operational and security audit log." }
+  }
+}
