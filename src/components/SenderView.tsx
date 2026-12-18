@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Camera, CheckCircle2, Loader2 } from 'lucide-react';
+import { Camera, CheckCircle2, FileDown, Loader2 } from 'lucide-react';
 import type { OrderRecord, UserProfile } from '../types';
 import { compressImageSecure } from '../lib/format';
+import { exportSenderReportPdf } from '../lib/pdf';
 import { submitDeliveryProof } from '../lib/services';
 import { extractFriendlyError } from '../firebase';
 import { useToast } from './ToastProvider';
@@ -11,9 +12,10 @@ import { Modal, ProofViewerModal } from './Modal';
 interface SenderViewProps {
   user: UserProfile;
   orders: OrderRecord[];
+  businessName?: string;
 }
 
-export function SenderView({ user, orders }: SenderViewProps) {
+export function SenderView({ user, orders, businessName }: SenderViewProps) {
   const { notify } = useToast();
   const [uploadOrder, setUploadOrder] = useState<OrderRecord | null>(null);
   const [proof, setProof] = useState<{ dataUrl: string; mimeType: 'image/jpeg' } | null>(null);
@@ -59,7 +61,7 @@ export function SenderView({ user, orders }: SenderViewProps) {
           <p className="text-xs text-slate-500">Portal Pengirim / Kurir</p>
           <h1 className="text-xl font-bold text-slate-900 mt-0.5">{user.name}</h1>
         </div>
-        <div className="flex items-center gap-6 text-sm font-mono tabular-nums">
+        <div className="flex flex-wrap items-center gap-6 text-sm font-mono tabular-nums">
           <div>
             <div className="text-[11px] font-sans text-slate-500">Perlu Dikirim</div>
             <div className="text-xl font-bold text-blue-700">{activeTasks.length}</div>
@@ -68,6 +70,21 @@ export function SenderView({ user, orders }: SenderViewProps) {
             <div className="text-[11px] font-sans text-slate-500">Selesai / Terkirim</div>
             <div className="text-xl font-bold text-emerald-700">{sentOrDone.length}</div>
           </div>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await exportSenderReportPdf(user, orders, businessName || 'Hamra Exchange');
+                notify('Rekap tugas pengiriman PDF diunduh.', 'success');
+              } catch {
+                notify('Gagal membuat file PDF.', 'error');
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 font-sans text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            Unduh Rekap PDF
+          </button>
         </div>
       </div>
 
@@ -84,6 +101,7 @@ export function SenderView({ user, orders }: SenderViewProps) {
                 key={o.id}
                 order={o}
                 role="pengirim"
+                businessName={businessName}
                 onOpenSenderProofUpload={(ord) => {
                   setProof(null);
                   setUploadOrder(ord);
@@ -103,7 +121,13 @@ export function SenderView({ user, orders }: SenderViewProps) {
         ) : (
           <div className="space-y-3">
             {sentOrDone.map((o) => (
-              <OrderCard key={o.id} order={o} role="pengirim" onViewProof={(ord) => setViewProofOrder(ord)} />
+              <OrderCard
+                key={o.id}
+                order={o}
+                role="pengirim"
+                businessName={businessName}
+                onViewProof={(ord) => setViewProofOrder(ord)}
+              />
             ))}
           </div>
         )}

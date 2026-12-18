@@ -1,11 +1,14 @@
-import { Check, Eye, X } from 'lucide-react';
+import { Check, Eye, FileDown, X } from 'lucide-react';
 import type { TransactionRecord } from '../types';
 import { fmtDT, fmtIDR } from '../lib/format';
+import { exportTransactionReceiptPdf } from '../lib/pdf';
 import { TxStatusBadge, TxTypeBadge } from './StatusBadge';
+import { useToast } from './ToastProvider';
 
 interface TxTableProps {
   transactions: TransactionRecord[];
   isAdminView: boolean;
+  businessName?: string;
   onViewProof?: (tx: TransactionRecord) => void;
   onApprove?: (tx: TransactionRecord) => void;
   onReject?: (tx: TransactionRecord) => void;
@@ -15,11 +18,22 @@ interface TxTableProps {
 export function TxTable({
   transactions,
   isAdminView,
+  businessName,
   onViewProof,
   onApprove,
   onReject,
   busyTxId,
 }: TxTableProps) {
+  const { notify } = useToast();
+
+  const handleDownloadTxPdf = async (tx: TransactionRecord) => {
+    try {
+      await exportTransactionReceiptPdf(tx, businessName || 'Hamra Exchange');
+      notify(`Bukti transaksi ${tx.id} diunduh.`, 'success');
+    } catch {
+      notify('Gagal membuat file PDF.', 'error');
+    }
+  };
   if (!transactions.length) {
     return (
       <div className="py-10 text-center text-sm text-slate-500 border border-dashed border-slate-200 rounded-xl">
@@ -80,18 +94,27 @@ export function TxTable({
                   {isCredit ? '+' : '−'} {fmtIDR(t.amount)}
                 </td>
                 <td className="py-3 px-4 whitespace-nowrap">
-                  {t.proofId && onViewProof ? (
+                  <div className="inline-flex items-center gap-1.5">
+                    {t.proofId && onViewProof && (
+                      <button
+                        type="button"
+                        onClick={() => onViewProof(t)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 rounded-md hover:bg-slate-200 transition-colors"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Lihat
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => onViewProof(t)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 rounded-md hover:bg-slate-200 transition-colors"
+                      onClick={() => handleDownloadTxPdf(t)}
+                      title="Unduh bukti transaksi PDF"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors"
                     >
-                      <Eye className="w-3.5 h-3.5" />
-                      Lihat
+                      <FileDown className="w-3.5 h-3.5" />
+                      PDF
                     </button>
-                  ) : (
-                    <span className="text-slate-400">—</span>
-                  )}
+                  </div>
                 </td>
                 <td className="py-3 px-4">
                   <TxStatusBadge status={t.status} />

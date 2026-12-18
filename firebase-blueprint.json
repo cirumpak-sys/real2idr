@@ -44,6 +44,22 @@
       },
       "required": ["uid", "name", "role", "phone", "active", "updatedAt"]
     },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Pre-registered Google email invitation for sales or sender role assigned by an admin.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 5, "maxLength": 200, "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 20, "pattern": "^[0-9]*$" },
+        "role": { "type": "string", "enum": ["sales", "pengirim"] },
+        "active": { "type": "boolean" },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "name", "phone", "role", "active", "invitedBy", "createdAt", "updatedAt"]
+    },
     "Customer": {
       "title": "Customer",
       "description": "Buyer CRM profile keyed by normalized WhatsApp phone, auto-created on first purchase.",
@@ -215,6 +231,7 @@
     "/users/{uid}": { "schema": { "$ref": "User" }, "description": "Private user account profiles with RBAC role." },
     "/admins/{uid}": { "schema": { "$ref": "AdminRecord" }, "description": "Trusted admin role markers." },
     "/staffDirectory/{uid}": { "schema": { "$ref": "StaffDirectoryEntry" }, "description": "Staff directory for assigning sales and senders." },
+    "/staffInvites/{inviteEmail}": { "schema": { "$ref": "StaffInvite" }, "description": "Admin-managed email invitations for pre-registering sales and senders." },
     "/customers/{customerId}": { "schema": { "$ref": "Customer" }, "description": "Auto-registered buyer CRM keyed by normalized phone." },
     "/banks/{bankId}": { "schema": { "$ref": "BankAccount" }, "description": "Multi-bank receiving accounts for deposits." },
     "/settings/{settingId}": { "schema": { "$ref": "GlobalSettings" }, "description": "Global application settings (document id: global)." },

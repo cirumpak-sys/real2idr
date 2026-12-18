@@ -1,13 +1,14 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
-  ArrowLeftRight,
   BarChart3,
   Building2,
   ClipboardList,
+  FileDown,
   Link2,
   Loader2,
   LogOut,
   Menu,
+  MessageCircle,
   Package,
   Pencil,
   Plus,
@@ -25,6 +26,7 @@ import {
   BOOTSTRAP_ADMIN_EMAIL,
   LIMITS,
   ROLE_LABEL,
+  STATUS_META,
   type AuditLogRecord,
   type BankAccount,
   type CustomerRecord,
@@ -32,16 +34,19 @@ import {
   type OrderRecord,
   type OrderStatus,
   type StaffDirectoryEntry,
+  type StaffInviteRecord,
   type TransactionRecord,
   type TxDirection,
   type UserProfile,
   type UserRole,
 } from '../types';
-import { fmtDT, fmtIDR } from '../lib/format';
+import { fmtDT, fmtIDR, waLink } from '../lib/format';
 import {
+  addOrInviteStaffMember,
   assignOrderSender,
   createManualCustomer,
   deleteBankAccount,
+  deleteStaffInvite,
   linkUserToCustomer,
   reviewDepositRequest,
   saveBankAccount,
@@ -59,6 +64,16 @@ import { OrderCard } from './OrderCard';
 import { TxTable } from './TxTable';
 import { Modal, ProofViewerModal } from './Modal';
 import { OrderStatusBadge } from './StatusBadge';
+import {
+  exportAuditLogsReportPdf,
+  exportCustomersReportPdf,
+  exportOrdersReportPdf,
+  exportSalesCommissionReportPdf,
+  exportTransactionsReportPdf,
+  type SalesSummaryRow,
+} from '../lib/pdf';
+import { BrandLogo } from './BrandLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 type AdminTab =
   | 'dashboard'
@@ -78,6 +93,7 @@ interface AdminDashboardProps {
   banks: BankAccount[];
   usersList: UserProfile[];
   staffList: StaffDirectoryEntry[];
+  staffInvites: StaffInviteRecord[];
   auditLogs: AuditLogRecord[];
   settings: GlobalSettings | null;
   onSignOut: () => void;
@@ -91,6 +107,7 @@ export function AdminDashboard({
   banks,
   usersList,
   staffList,
+  staffInvites,
   auditLogs,
   settings,
   onSignOut,
@@ -152,15 +169,43 @@ export function AdminDashboard({
   } | null>(null);
   const [savingBank, setSavingBank] = useState(false);
 
+  // Add / Invite Sales or Sender modal
+  const [showAddStaff, setShowAddStaff] = useState(false);
+  const [staffRoleInput, setStaffRoleInput] = useState<'sales' | 'pengirim'>('sales');
+  const [staffNameInput, setStaffNameInput] = useState('');
+  const [staffEmailInput, setStaffEmailInput] = useState('');
+  const [staffPhoneInput, setStaffPhoneInput] = useState('');
+  const [savingStaff, setSavingStaff] = useState(false);
+
   // Global settings form
-  const [bizName, setBizName] = useState(settings?.businessName || 'AUFA Exchange');
+  const [bizName, setBizName] = useState(settings?.businessName || 'Hamra Exchange');
   const [defaultKurs, setDefaultKurs] = useState(String(settings?.defaultKurs ?? 4865));
   const [commRate, setCommRate] = useState(String(settings?.commissionRate ?? 1));
   const [savingSettings, setSavingSettings] = useState(false);
   const [seeding, setSeeding] = useState(false);
 
+  useEffect(() => {
+    if (!settings) return;
+    setBizName(settings.businessName);
+    setDefaultKurs(String(settings.defaultKurs));
+    setCommRate(String(settings.commissionRate));
+  }, [settings]);
+
   const pendingOrdersCount = orders.filter((o) => o.status === 'pending').length;
   const pendingDeposits = transactions.filter((t) => t.type === 'deposit' && t.status === 'pending');
+
+  const pendingStaffInvites = useMemo(() => {
+    const activeStaffEmails = new Set(
+      usersList
+        .filter((u) => u.active && (u.role === 'sales' || u.role === 'pengirim'))
+        .map((u) => u.email.trim().toLowerCase())
+    );
+    return staffInvites.filter((inv) => inv.active && !activeStaffEmails.has(inv.email.toLowerCase()));
+  }, [staffInvites, usersList]);
+
+  const teamMembers = useMemo(() => {
+    return usersList.filter((u) => u.role === 'sales' || u.role === 'pengirim');
+  }, [usersList]);
 
   const kpis = useMemo(() => {
     const valid = orders.filter((o) => o.status !== 'cancelled');
@@ -175,6 +220,7 @@ export function AdminDashboard({
       pending: pendingOrdersCount,
       cancelled: orders.filter((o) => o.status === 'cancelled').length,
       salesCount: staffList.filter((s) => s.active && s.role === 'sales').length,
+      senderCount: staffList.filter((s) => s.active && s.role === 'pengirim').length,
     };
   }, [orders, customers, pendingOrdersCount, staffList]);
 
@@ -223,6 +269,42 @@ export function AdminDashboard({
         l.byName.toLowerCase().includes(q)
     );
   }, [auditLogs, auditSearch]);
+
+  const salesSummaryRows = useMemo<Array<SalesSummaryRow & { uid: string }>>(() => {
+    const rate = settings?.commissionRate ?? 1;
+    return staffList
+      .filter((s) => s.role === 'sales' || s.role === 'admin')
+      .map((s) => {
+        const so = orders.filter((o) => o.salesId === s.uid);
+        const volumeIdr = so
+          .filter((o) => o.status === 'completed')
+          .reduce((sum, o) => sum + Number(o.equivalentIdr || 0), 0);
+        const commissionIdr = Math.round((volumeIdr * rate) / 100);
+        return {
+          uid: s.uid,
+          name: s.name,
+          roleLabel: ROLE_LABEL[s.role],
+          total: so.length,
+          pending: so.filter((o) => o.status === 'pending').length,
+          processing: so.filter((o) => o.status === 'processing').length,
+          sent: so.filter((o) => o.status === 'sent').length,
+          completed: so.filter((o) => o.status === 'completed').length,
+          volumeIdr,
+          commissionIdr,
+        };
+      });
+  }, [staffList, orders, settings?.commissionRate]);
+
+  const businessLabel = settings?.businessName || 'Hamra Exchange';
+
+  const runPdf = async (action: () => Promise<void>, successMessage: string) => {
+    try {
+      await action();
+      notify(successMessage, 'success');
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    }
+  };
 
   const handleStatusChange = async (order: OrderRecord, next: OrderStatus) => {
     try {
@@ -337,6 +419,58 @@ export function AdminDashboard({
     }
   };
 
+  const openAddStaffModal = (defaultRole: 'sales' | 'pengirim' = 'sales') => {
+    setStaffRoleInput(defaultRole);
+    setStaffNameInput('');
+    setStaffEmailInput('');
+    setStaffPhoneInput('');
+    setShowAddStaff(true);
+  };
+
+  const handleSaveStaff = async (e: FormEvent) => {
+    e.preventDefault();
+    if (savingStaff) return;
+    setSavingStaff(true);
+    try {
+      const outcome = await addOrInviteStaffMember(
+        user,
+        {
+          name: staffNameInput,
+          email: staffEmailInput,
+          phone: staffPhoneInput,
+          role: staffRoleInput,
+        },
+        usersList
+      );
+      if (outcome === 'promoted') {
+        notify(`${staffNameInput.trim()} langsung diaktifkan sebagai ${ROLE_LABEL[staffRoleInput]}.`, 'success');
+      } else {
+        notify(
+          `${staffNameInput.trim()} didaftarkan. Peran ${ROLE_LABEL[staffRoleInput]} otomatis aktif saat ia masuk dengan Google (${staffEmailInput.trim().toLowerCase()}).`,
+          'success'
+        );
+      }
+      setShowAddStaff(false);
+      setStaffNameInput('');
+      setStaffEmailInput('');
+      setStaffPhoneInput('');
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setSavingStaff(false);
+    }
+  };
+
+  const handleDeleteInvite = async (invite: StaffInviteRecord) => {
+    if (!window.confirm(`Hapus pendaftaran ${invite.name} (${invite.email})?`)) return;
+    try {
+      await deleteStaffInvite(user, invite);
+      notify('Pendaftaran staf dihapus.', 'info');
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    }
+  };
+
   const handleLinkCustomer = async () => {
     if (!linkingUser || !selectedLinkCustId) return;
     const customer = customers.find((c) => c.id === selectedLinkCustId);
@@ -414,12 +548,12 @@ export function AdminDashboard({
   const navItems: { id: AdminTab; label: string; icon: typeof BarChart3; badge?: number }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: BarChart3 },
     { id: 'orders', label: 'Pesanan', icon: Package, badge: pendingOrdersCount },
-    { id: 'customers', label: 'Pembeli (CRM)', icon: UserPlus },
-    { id: 'transactions', label: 'Transaksi & Deposit', icon: Wallet, badge: pendingDeposits.length },
-    { id: 'sales', label: 'Sales & Komisi', icon: TrendingUp },
-    { id: 'users', label: 'Pengguna & Akses', icon: Users },
+    { id: 'customers', label: 'Pembeli', icon: UserPlus },
+    { id: 'transactions', label: 'Transaksi', icon: Wallet, badge: pendingDeposits.length },
+    { id: 'sales', label: 'Sales & Pengirim', icon: TrendingUp },
+    { id: 'users', label: 'Pengguna', icon: Users },
     { id: 'audit', label: 'Log Audit', icon: ShieldCheck },
-    { id: 'settings', label: 'Rekening & Setting', icon: Settings },
+    { id: 'settings', label: 'Pengaturan', icon: Settings },
   ];
 
   const selectTab = (id: AdminTab) => {
@@ -434,13 +568,8 @@ export function AdminDashboard({
 
   const sidebarContent = (
     <div className="flex flex-col h-full">
-      <div className="p-5 border-b border-slate-800 flex items-center justify-between">
-        <div className="flex items-center gap-2.5 text-white font-semibold tracking-tight">
-          <div className="w-8 h-8 rounded-lg bg-emerald-600 flex items-center justify-center shrink-0">
-            <ArrowLeftRight className="w-4 h-4" />
-          </div>
-          <span className="truncate">AUFA Exchange</span>
-        </div>
+      <div className="p-4 border-b border-slate-800 flex items-center justify-between gap-2">
+        <BrandLogo variant="sidebar" className="min-w-0" />
         <button
           type="button"
           onClick={() => setMobileNavOpen(false)}
@@ -496,7 +625,7 @@ export function AdminDashboard({
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
+    <div className="min-h-dvh bg-slate-50 flex">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:block w-64 bg-slate-900 text-slate-200 shrink-0 sticky top-0 h-screen">
         {sidebarContent}
@@ -530,6 +659,7 @@ export function AdminDashboard({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact />
             {tab !== 'orders' && (
               <button
                 type="button"
@@ -581,6 +711,7 @@ export function AdminDashboard({
                     <RowKV label="Order Menunggu" value={String(kpis.pending)} />
                     <RowKV label="Dibatalkan" value={String(kpis.cancelled)} />
                     <RowKV label="Sales Aktif" value={String(kpis.salesCount)} />
+                    <RowKV label="Pengirim Aktif" value={String(kpis.senderCount)} />
                   </div>
                 </div>
 
@@ -691,6 +822,7 @@ export function AdminDashboard({
                   customers={customers}
                   staffList={staffList}
                   defaultKurs={settings?.defaultKurs ?? 4865}
+                  onOpenAddStaff={openAddStaffModal}
                 />
               </section>
 
@@ -702,6 +834,7 @@ export function AdminDashboard({
                   <TxTable
                     transactions={pendingDeposits}
                     isAdminView
+                    businessName={businessLabel}
                     busyTxId={busyTxId}
                     onViewProof={(tx) => setViewProofTx(tx)}
                     onApprove={handleApproveDeposit}
@@ -741,6 +874,23 @@ export function AdminDashboard({
                       <option value="completed">Selesai</option>
                       <option value="cancelled">Dibatalkan</option>
                     </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const statusText =
+                          orderStatusFilter === 'all' ? 'Semua Status' : STATUS_META[orderStatusFilter].label;
+                        const q = orderSearch.trim();
+                        const filterLabel = q ? `${statusText} · Cari: "${q}"` : statusText;
+                        void runPdf(
+                          () => exportOrdersReportPdf(filteredOrders, filterLabel, businessLabel),
+                          'Laporan pesanan PDF berhasil diunduh.'
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      <FileDown className="w-3.5 h-3.5" />
+                      Unduh PDF
+                    </button>
                   </div>
                 </div>
 
@@ -756,9 +906,11 @@ export function AdminDashboard({
                         order={o}
                         role="admin"
                         staffList={staffList}
+                        businessName={businessLabel}
                         onChangeStatus={handleStatusChange}
                         onAssignSender={handleAssignSender}
                         onViewProof={(ord) => setViewProofOrder(ord)}
+                        onOpenAddStaff={openAddStaffModal}
                       />
                     ))}
                   </div>
@@ -781,14 +933,29 @@ export function AdminDashboard({
                     className="h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs w-64 focus:outline-none focus:border-blue-600"
                   />
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowAddCustomer(true)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Tambah Pembeli Manual
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void runPdf(
+                        () => exportCustomersReportPdf(filteredCustomers, businessLabel),
+                        'Laporan pembeli PDF berhasil diunduh.'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    Unduh PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddCustomer(true)}
+                    className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Tambah Pembeli Manual
+                  </button>
+                </div>
               </div>
 
               <div className="overflow-x-auto bg-white border border-slate-200 rounded-2xl">
@@ -851,6 +1018,7 @@ export function AdminDashboard({
                   <TxTable
                     transactions={pendingDeposits}
                     isAdminView
+                    businessName={businessLabel}
                     busyTxId={busyTxId}
                     onViewProof={(tx) => setViewProofTx(tx)}
                     onApprove={handleApproveDeposit}
@@ -957,12 +1125,28 @@ export function AdminDashboard({
               </section>
 
               <section className="space-y-3">
-                <h2 className="text-base font-semibold text-slate-900">
-                  Buku Besar Transaksi ({transactions.length})
-                </h2>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="text-base font-semibold text-slate-900">
+                    Buku Besar Transaksi ({transactions.length})
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void runPdf(
+                        () => exportTransactionsReportPdf(transactions, businessLabel),
+                        'Laporan transaksi PDF berhasil diunduh.'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    Unduh PDF
+                  </button>
+                </div>
                 <TxTable
                   transactions={transactions}
                   isAdminView
+                  businessName={businessLabel}
                   busyTxId={busyTxId}
                   onViewProof={(tx) => setViewProofTx(tx)}
                   onApprove={handleApproveDeposit}
@@ -975,57 +1159,215 @@ export function AdminDashboard({
             </div>
           )}
 
-          {/* TAB: SALES & COMMISSION */}
+          {/* TAB: SALES & PENGIRIM */}
           {tab === 'sales' && (
-            <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-base font-semibold text-slate-900">Performa Sales &amp; Komisi</h2>
-                <span className="text-xs text-slate-500 font-mono">
-                  Tarif aktif: <strong>{settings?.commissionRate ?? 1}%</strong>
-                </span>
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">Tim Sales &amp; Pengirim</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Tambahkan cukup dengan email Google mereka — peran aktif otomatis begitu mereka masuk.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openAddStaffModal('sales')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Tambah Sales
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openAddStaffModal('pengirim')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Tambah Pengirim
+                  </button>
+                </div>
               </div>
-              <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                <table className="w-full text-left border-collapse text-xs min-w-[700px]">
-                  <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
-                      <th className="py-3 px-4">Sales</th>
-                      <th className="py-3 px-4 text-right">Total</th>
-                      <th className="py-3 px-4 text-right">Pending</th>
-                      <th className="py-3 px-4 text-right">Diproses</th>
-                      <th className="py-3 px-4 text-right">Terkirim</th>
-                      <th className="py-3 px-4 text-right">Selesai</th>
-                      <th className="py-3 px-4 text-right">Volume Selesai</th>
-                      <th className="py-3 px-4 text-right">Komisi</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {staffList
-                      .filter((s) => s.role === 'sales' || s.role === 'admin')
-                      .map((s) => {
-                        const so = orders.filter((o) => o.salesId === s.uid);
-                        const vol = so
-                          .filter((o) => o.status === 'completed')
-                          .reduce((sum, o) => sum + Number(o.equivalentIdr || 0), 0);
-                        const comm = Math.round((vol * (settings?.commissionRate ?? 1)) / 100);
-                        return (
-                          <tr key={s.uid} className="hover:bg-slate-50">
-                            <td className="py-3 px-4 font-semibold text-slate-900">
-                              {s.name} <span className="text-slate-400 font-normal">· {ROLE_LABEL[s.role]}</span>
+
+              {/* Active Team Members */}
+              <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Anggota Tim Aktif ({teamMembers.length})
+                </h3>
+                {teamMembers.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                    Belum ada Sales atau Pengirim aktif. Klik tombol Tambah Sales atau Tambah Pengirim di atas.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left border-collapse text-xs min-w-[640px]">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                          <th className="py-3 px-4">Nama &amp; Email</th>
+                          <th className="py-3 px-4">Peran</th>
+                          <th className="py-3 px-4">WhatsApp</th>
+                          <th className="py-3 px-4">Status</th>
+                          <th className="py-3 px-4 text-right">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {teamMembers.map((m) => {
+                          const wa = waLink(m.phone, `Halo ${m.name}, Anda terdaftar sebagai ${ROLE_LABEL[m.role]} di Hamra Exchange.`);
+                          return (
+                            <tr key={m.uid} className="hover:bg-slate-50">
+                              <td className="py-3 px-4">
+                                <div className="font-semibold text-slate-900">{m.name}</div>
+                                <div className="text-[11px] text-slate-500">{m.email}</div>
+                              </td>
+                              <td className="py-3 px-4 font-medium text-slate-800">{ROLE_LABEL[m.role]}</td>
+                              <td className="py-3 px-4 font-mono tabular-nums text-slate-600">{m.phone || '—'}</td>
+                              <td className="py-3 px-4">
+                                <span className={m.active ? 'text-emerald-700 font-medium' : 'text-rose-700 font-medium'}>
+                                  {m.active ? 'Aktif' : 'Nonaktif'}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  {wa && (
+                                    <a
+                                      href={wa}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100"
+                                    >
+                                      <MessageCircle className="w-3.5 h-3.5" />
+                                      WA
+                                    </a>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditUser(m)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    Ubah
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+
+              {/* Pending Email Invitations */}
+              {pendingStaffInvites.length > 0 && (
+                <section className="bg-amber-50/60 border border-amber-200 rounded-2xl p-5 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-amber-900">
+                      Menunggu Login Pertama ({pendingStaffInvites.length})
+                    </h3>
+                    <p className="text-xs text-amber-800/80 mt-0.5">
+                      Email di bawah ini sudah terdaftar. Begitu mereka masuk dengan Google, akunnya otomatis aktif sesuai peran.
+                    </p>
+                  </div>
+                  <div className="overflow-x-auto bg-white border border-amber-200 rounded-xl">
+                    <table className="w-full text-left border-collapse text-xs min-w-[600px]">
+                      <thead>
+                        <tr className="bg-amber-50/60 border-b border-amber-200 text-amber-900 font-semibold">
+                          <th className="py-2.5 px-4">Nama &amp; Email Google</th>
+                          <th className="py-2.5 px-4">Peran</th>
+                          <th className="py-2.5 px-4">WhatsApp</th>
+                          <th className="py-2.5 px-4 text-right">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {pendingStaffInvites.map((inv) => (
+                          <tr key={inv.email}>
+                            <td className="py-2.5 px-4">
+                              <div className="font-semibold text-slate-900">{inv.name}</div>
+                              <div className="text-[11px] text-slate-500">{inv.email}</div>
                             </td>
-                            <td className="py-3 px-4 text-right font-mono tabular-nums">{so.length}</td>
-                            <td className="py-3 px-4 text-right font-mono tabular-nums">{so.filter((o) => o.status === 'pending').length}</td>
-                            <td className="py-3 px-4 text-right font-mono tabular-nums">{so.filter((o) => o.status === 'processing').length}</td>
-                            <td className="py-3 px-4 text-right font-mono tabular-nums">{so.filter((o) => o.status === 'sent').length}</td>
-                            <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-700">{so.filter((o) => o.status === 'completed').length}</td>
-                            <td className="py-3 px-4 text-right font-mono tabular-nums">{fmtIDR(vol)}</td>
-                            <td className="py-3 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums">{fmtIDR(comm)}</td>
+                            <td className="py-2.5 px-4 font-medium text-slate-800">{ROLE_LABEL[inv.role]}</td>
+                            <td className="py-2.5 px-4 font-mono tabular-nums text-slate-600">{inv.phone || '—'}</td>
+                            <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteInvite(inv)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-md hover:bg-rose-100"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                Hapus
+                              </button>
+                            </td>
                           </tr>
-                        );
-                      })}
-                  </tbody>
-                </table>
-              </div>
-            </section>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+
+              {/* Sales Commission Table */}
+              <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h3 className="text-sm font-semibold text-slate-900">Performa &amp; Komisi Sales</h3>
+                  <div className="flex items-center gap-3">
+                    <span className="text-xs text-slate-500 font-mono">
+                      Tarif aktif: <strong>{settings?.commissionRate ?? 1}%</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void runPdf(
+                          () =>
+                            exportSalesCommissionReportPdf(
+                              salesSummaryRows,
+                              settings?.commissionRate ?? 1,
+                              businessLabel
+                            ),
+                          'Laporan komisi sales PDF berhasil diunduh.'
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      <FileDown className="w-3.5 h-3.5" />
+                      Unduh PDF
+                    </button>
+                  </div>
+                </div>
+                <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-left border-collapse text-xs min-w-[700px]">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                        <th className="py-3 px-4">Sales</th>
+                        <th className="py-3 px-4 text-right">Total</th>
+                        <th className="py-3 px-4 text-right">Pending</th>
+                        <th className="py-3 px-4 text-right">Diproses</th>
+                        <th className="py-3 px-4 text-right">Terkirim</th>
+                        <th className="py-3 px-4 text-right">Selesai</th>
+                        <th className="py-3 px-4 text-right">Volume Selesai</th>
+                        <th className="py-3 px-4 text-right">Komisi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {salesSummaryRows.map((row) => (
+                        <tr key={row.uid} className="hover:bg-slate-50">
+                          <td className="py-3 px-4 font-semibold text-slate-900">
+                            {row.name} <span className="text-slate-400 font-normal">· {row.roleLabel}</span>
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">{row.total}</td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">{row.pending}</td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">{row.processing}</td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">{row.sent}</td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-700">{row.completed}</td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums">{fmtIDR(row.volumeIdr)}</td>
+                          <td className="py-3 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums">{fmtIDR(row.commissionIdr)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
           )}
 
           {/* TAB: USERS & RBAC */}
@@ -1047,15 +1389,25 @@ export function AdminDashboard({
                   ))}
                 </div>
 
-                <div className="relative">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={userSearch}
-                    onChange={(e) => setUserSearch(e.target.value)}
-                    placeholder="Cari nama / email / WA..."
-                    className="h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs w-60 focus:outline-none focus:border-blue-600"
-                  />
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={userSearch}
+                      onChange={(e) => setUserSearch(e.target.value)}
+                      placeholder="Cari nama / email / WA..."
+                      className="h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs w-56 focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openAddStaffModal('sales')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Tambah Sales / Pengirim
+                  </button>
                 </div>
               </div>
 
@@ -1132,15 +1484,30 @@ export function AdminDashboard({
                   <ClipboardList className="w-4 h-4" />
                   <span>Log audit bersifat permanen dan tidak dapat diubah atau dihapus.</span>
                 </div>
-                <div className="relative">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={auditSearch}
-                    onChange={(e) => setAuditSearch(e.target.value)}
-                    placeholder="Cari aktivitas..."
-                    className="h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs w-60 focus:outline-none focus:border-blue-600"
-                  />
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={auditSearch}
+                      onChange={(e) => setAuditSearch(e.target.value)}
+                      placeholder="Cari aktivitas..."
+                      className="h-9 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs w-60 focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void runPdf(
+                        () => exportAuditLogsReportPdf(filteredAudit, businessLabel),
+                        'Laporan log audit PDF berhasil diunduh.'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    Unduh PDF
+                  </button>
                 </div>
               </div>
 
@@ -1485,6 +1852,7 @@ export function AdminDashboard({
                 type="text"
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
+                maxLength={LIMITS.NAME_MAX}
                 required
                 className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
               />
@@ -1495,6 +1863,7 @@ export function AdminDashboard({
                 type="tel"
                 value={editPhone}
                 onChange={(e) => setEditPhone(e.target.value)}
+                maxLength={22}
                 className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
               />
             </label>
@@ -1570,6 +1939,95 @@ export function AdminDashboard({
               </button>
             </div>
           </div>
+        </Modal>
+      )}
+
+      {showAddStaff && (
+        <Modal
+          title="Tambah Sales atau Pengirim"
+          subtitle="Bisa langsung dipakai meski mereka belum pernah masuk ke aplikasi."
+          onClose={() => setShowAddStaff(false)}
+          maxWidthClass="max-w-md"
+        >
+          <form onSubmit={handleSaveStaff} className="space-y-4">
+            <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-lg">
+              {(['sales', 'pengirim'] as const).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setStaffRoleInput(r)}
+                  className={`py-2 text-xs font-semibold rounded-md transition-colors ${
+                    staffRoleInput === r ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {r === 'sales' ? 'Sales' : 'Pengirim / Kurir'}
+                </button>
+              ))}
+            </div>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-600">Nama Lengkap *</span>
+              <input
+                type="text"
+                value={staffNameInput}
+                onChange={(e) => setStaffNameInput(e.target.value)}
+                placeholder={staffRoleInput === 'sales' ? 'Contoh: Budi Santoso' : 'Contoh: Hasan Kurir'}
+                maxLength={LIMITS.NAME_MAX}
+                required
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-600">Email Google (Gmail) *</span>
+              <input
+                type="email"
+                value={staffEmailInput}
+                onChange={(e) => setStaffEmailInput(e.target.value)}
+                placeholder="contoh@gmail.com"
+                maxLength={200}
+                required
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
+              />
+              {staffEmailInput.trim().includes('@') && (
+                <span className="block text-[11px] pt-0.5 text-slate-500">
+                  {usersList.some((u) => u.email.trim().toLowerCase() === staffEmailInput.trim().toLowerCase())
+                    ? 'Akun sudah terdaftar — peran akan langsung diaktifkan sekarang.'
+                    : 'Akun belum login — otomatis aktif saat masuk pertama kali dengan Google.'}
+                </span>
+              )}
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-slate-600">No. WhatsApp (opsional)</span>
+              <input
+                type="tel"
+                value={staffPhoneInput}
+                onChange={(e) => setStaffPhoneInput(e.target.value)}
+                placeholder="08xxxxxxxxxx"
+                maxLength={22}
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAddStaff(false)}
+                className="px-4 py-2 text-sm border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={savingStaff}
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
+              >
+                {savingStaff && <Loader2 className="w-4 h-4 animate-spin" />}
+                {savingStaff ? 'Menyimpan...' : `Simpan ${staffRoleInput === 'sales' ? 'Sales' : 'Pengirim'}`}
+              </button>
+            </div>
+          </form>
         </Modal>
       )}
     </div>

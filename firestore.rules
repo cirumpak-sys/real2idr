@@ -91,6 +91,36 @@ service cloud.firestore {
         data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128;
     }
 
+    function isValidEmailDocId(email) {
+      return email is string && email.size() >= 5 && email.size() <= 200 &&
+        email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function hasActiveStaffInvite(email) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/staffInvites/$(email.lower())) &&
+        get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.active == true &&
+        get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.role in ['sales', 'pengirim'];
+    }
+
+    function invitedStaffRole(email) {
+      return get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.role;
+    }
+
+    function isValidStaffInvite(data, inviteEmail) {
+      return data.keys().hasAll(['email', 'name', 'phone', 'role', 'active', 'invitedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'name', 'phone', 'role', 'active', 'invitedBy', 'createdAt', 'updatedAt']) &&
+        data.email == inviteEmail &&
+        isValidEmailDocId(data.email) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.phone is string && data.phone.size() <= 20 && data.phone.matches('^[0-9]*$') &&
+        data.role in ['sales', 'pengirim'] &&
+        data.active is bool &&
+        data.invitedBy is string && data.invitedBy.size() >= 1 && data.invitedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidStaffDirectory(data, uid) {
       return data.keys().hasAll(['uid', 'name', 'role', 'phone', 'active', 'updatedAt']) &&
         data.keys().hasOnly(['uid', 'name', 'role', 'phone', 'active', 'updatedAt']) &&
@@ -291,6 +321,10 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           (request.auth.uid == uid && incoming().email == request.auth.token.email && (
             (isBootstrapAdminEmail() && incoming().role == 'admin' && incoming().active == true) ||
+            (hasActiveStaffInvite(request.auth.token.email) &&
+              incoming().role == invitedStaffRole(request.auth.token.email) &&
+              (!('customerId' in incoming()) || incoming().customerId == null) &&
+              incoming().active == true) ||
             (incoming().role == 'pembeli' && (!('customerId' in incoming()) || incoming().customerId == null) && incoming().active == true)
           )) ||
           isAdmin()
@@ -304,7 +338,14 @@ service cloud.firestore {
           (request.auth.uid == uid &&
             incoming().role == existing().role &&
             incoming().active == existing().active &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'photoURL', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'photoURL', 'updatedAt'])) ||
+          (request.auth.uid == uid &&
+            existing().role == 'pembeli' &&
+            existing().active == true &&
+            hasActiveStaffInvite(request.auth.token.email) &&
+            incoming().role == invitedStaffRole(request.auth.token.email) &&
+            incoming().active == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'phone', 'name', 'updatedAt']))
         );
       allow delete: if false;
     }
@@ -327,11 +368,33 @@ service cloud.firestore {
       allow get: if isValidId(uid) && isStaff();
       allow list: if isStaff();
       allow create: if isValidId(uid) && isVerifiedUser() && isValidStaffDirectory(incoming(), uid) &&
-        incoming().updatedAt == request.time &&
-        (isAdmin() || (isBootstrapAdminEmail() && uid == request.auth.uid && incoming().role == 'admin'));
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (isBootstrapAdminEmail() && uid == request.auth.uid && incoming().role == 'admin') ||
+          (uid == request.auth.uid &&
+            hasActiveStaffInvite(request.auth.token.email) &&
+            incoming().role == invitedStaffRole(request.auth.token.email) &&
+            incoming().active == true)
+        );
       allow update: if isValidId(uid) && isAdmin() && isValidStaffDirectory(incoming(), uid) &&
         incoming().updatedAt == request.time;
       allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // Admin-managed staff pre-registration invites (sales & pengirim only — never admin)
+    match /staffInvites/{inviteEmail} {
+      allow get: if isValidEmailDocId(inviteEmail) && isVerifiedUser() && (
+        isAdmin() || inviteEmail == request.auth.token.email.lower()
+      );
+      allow list: if isAdmin();
+      allow create: if isValidEmailDocId(inviteEmail) && isAdmin() && isValidStaffInvite(incoming(), inviteEmail) &&
+        incoming().invitedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidEmailDocId(inviteEmail) && isAdmin() && isValidStaffInvite(incoming(), inviteEmail) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidEmailDocId(inviteEmail) && isAdmin();
     }
 
     // Customers CRM (auto-registered on first purchase by Admin or Sales)

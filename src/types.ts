@@ -93,6 +93,17 @@ export interface StaffDirectoryEntry {
   updatedAt?: Timestamp | null;
 }
 
+export interface StaffInviteRecord {
+  email: string;
+  name: string;
+  phone: string;
+  role: 'sales' | 'pengirim';
+  active: boolean;
+  invitedBy: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
 export interface CustomerRecord {
   id: string;
   name: string;

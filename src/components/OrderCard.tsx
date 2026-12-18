@@ -1,6 +1,7 @@
-import { useState } from 'react';
-import { Camera, Check, Copy, ExternalLink, MessageCircle, Truck, User } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
+import { Camera, Check, Copy, ExternalLink, FileDown, MessageCircle, Pencil, Truck, User } from 'lucide-react';
 import {
+  LIMITS,
   ORDER_TRANSITIONS,
   STATUS_META,
   type OrderRecord,
@@ -20,6 +21,7 @@ import {
 } from '../lib/format';
 import { OrderStatusBadge, PaymentStatusLabel } from './StatusBadge';
 import { useToast } from './ToastProvider';
+import { exportOrderPdf } from '../lib/pdf';
 
 interface OrderCardProps {
   order: OrderRecord;
@@ -29,6 +31,12 @@ interface OrderCardProps {
   onAssignSender?: (order: OrderRecord, sender: StaffDirectoryEntry) => Promise<void>;
   onOpenSenderProofUpload?: (order: OrderRecord) => void;
   onViewProof?: (order: OrderRecord) => void;
+  onOpenAddStaff?: (defaultRole: 'sales' | 'pengirim') => void;
+  businessName?: string;
+  onUpdateSalesNotes?: (
+    order: OrderRecord,
+    fields: { tujuan: string; reservasi: string; ongkir: string; keterangan: string }
+  ) => Promise<void>;
 }
 
 export function OrderCard({
@@ -39,11 +47,19 @@ export function OrderCard({
   onAssignSender,
   onOpenSenderProofUpload,
   onViewProof,
+  onOpenAddStaff,
+  businessName,
+  onUpdateSalesNotes,
 }: OrderCardProps) {
   const { notify } = useToast();
   const [copied, setCopied] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [editingNotes, setEditingNotes] = useState(false);
+  const [noteTujuan, setNoteTujuan] = useState(order.tujuan);
+  const [noteReservasi, setNoteReservasi] = useState(order.reservasi);
+  const [noteOngkir, setNoteOngkir] = useState(order.ongkir);
+  const [noteKeterangan, setNoteKeterangan] = useState(order.keterangan);
 
   const previewMsg =
     role === 'pengirim' ? buildSenderMessage(order) : buildBuyerMessage(order);
@@ -73,6 +89,15 @@ export function OrderCard({
     }
   };
 
+  const handleDownloadPdf = async (mode: 'nota' | 'surat_jalan') => {
+    try {
+      await exportOrderPdf(order, mode, businessName || 'Hamra Exchange');
+      notify(mode === 'surat_jalan' ? 'Surat Jalan PDF diunduh.' : 'Nota Pesanan PDF diunduh.', 'success');
+    } catch {
+      notify('Gagal membuat file PDF.', 'error');
+    }
+  };
+
   const handleStatusChange = async (next: OrderStatus) => {
     if (!onChangeStatus || next === order.status) return;
     setBusy(true);
@@ -90,6 +115,31 @@ export function OrderCard({
     setBusy(true);
     try {
       await onAssignSender(order, sender);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOpenEditNotes = () => {
+    setNoteTujuan(order.tujuan || '');
+    setNoteReservasi(order.reservasi || '');
+    setNoteOngkir(order.ongkir || '');
+    setNoteKeterangan(order.keterangan || '');
+    setEditingNotes(true);
+  };
+
+  const handleSaveNotes = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateSalesNotes) return;
+    setBusy(true);
+    try {
+      await onUpdateSalesNotes(order, {
+        tujuan: noteTujuan,
+        reservasi: noteReservasi,
+        ongkir: noteOngkir,
+        keterangan: noteKeterangan,
+      });
+      setEditingNotes(false);
     } finally {
       setBusy(false);
     }
@@ -185,24 +235,91 @@ export function OrderCard({
           )}
 
           {order.status !== 'completed' && order.status !== 'cancelled' && onAssignSender && (
-            <label className="inline-flex items-center gap-2 text-xs">
-              <span className="text-slate-500">Pengirim:</span>
-              <select
-                value={order.senderId || ''}
-                disabled={busy}
-                onChange={(e) => handleSenderChange(e.target.value)}
-                className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600"
+            senderOptions.length > 0 ? (
+              <label className="inline-flex items-center gap-2 text-xs">
+                <span className="text-slate-500">Pengirim:</span>
+                <select
+                  value={order.senderId || ''}
+                  disabled={busy}
+                  onChange={(e) => handleSenderChange(e.target.value)}
+                  className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:border-blue-600"
+                >
+                  <option value="">Pilih pengirim...</option>
+                  {senderOptions.map((s) => (
+                    <option key={s.uid} value={s.uid}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : onOpenAddStaff ? (
+              <button
+                type="button"
+                onClick={() => onOpenAddStaff('pengirim')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100"
               >
-                <option value="">Pilih pengirim...</option>
-                {senderOptions.map((s) => (
-                  <option key={s.uid} value={s.uid}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+                <Truck className="w-3.5 h-3.5" />
+                + Tambah Pengirim
+              </button>
+            ) : (
+              <span className="text-xs text-slate-500">Belum ada pengirim aktif</span>
+            )
           )}
         </div>
+      )}
+
+      {/* Sales Pending Order Edit Form */}
+      {role === 'sales' && editingNotes && (
+        <form onSubmit={handleSaveNotes} className="py-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+          <input
+            type="text"
+            value={noteTujuan}
+            onChange={(e) => setNoteTujuan(e.target.value)}
+            placeholder="Tujuan"
+            maxLength={LIMITS.TUJUAN_MAX}
+            className="h-9 px-3 rounded-lg border border-slate-300 bg-white"
+          />
+          <input
+            type="text"
+            value={noteReservasi}
+            onChange={(e) => setNoteReservasi(e.target.value)}
+            placeholder="Reservasi"
+            maxLength={LIMITS.RESERVASI_MAX}
+            className="h-9 px-3 rounded-lg border border-slate-300 bg-white"
+          />
+          <input
+            type="text"
+            value={noteOngkir}
+            onChange={(e) => setNoteOngkir(e.target.value)}
+            placeholder="Ongkir"
+            maxLength={LIMITS.ONGKIR_MAX}
+            className="h-9 px-3 rounded-lg border border-slate-300 bg-white"
+          />
+          <input
+            type="text"
+            value={noteKeterangan}
+            onChange={(e) => setNoteKeterangan(e.target.value)}
+            placeholder="Keterangan tambahan"
+            maxLength={LIMITS.KETERANGAN_MAX}
+            className="h-9 px-3 rounded-lg border border-slate-300 bg-white"
+          />
+          <div className="sm:col-span-2 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setEditingNotes(false)}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800 disabled:opacity-50"
+            >
+              Simpan Catatan
+            </button>
+          </div>
+        </form>
       )}
 
       {/* Message Preview Toggle */}
@@ -282,6 +399,39 @@ export function OrderCard({
           >
             <Camera className="w-3.5 h-3.5" />
             Lihat Bukti Penyerahan
+          </button>
+        )}
+
+        {role === 'sales' && order.status === 'pending' && onUpdateSalesNotes && !editingNotes && (
+          <button
+            type="button"
+            onClick={handleOpenEditNotes}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            Ubah Catatan
+          </button>
+        )}
+
+        {(role === 'pembeli' || role === 'sales' || role === 'admin') && (
+          <button
+            type="button"
+            onClick={() => handleDownloadPdf('nota')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            Nota PDF
+          </button>
+        )}
+
+        {(role === 'pengirim' || role === 'admin') && (
+          <button
+            type="button"
+            onClick={() => handleDownloadPdf('surat_jalan')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors whitespace-nowrap"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            Surat Jalan PDF
           </button>
         )}
 

@@ -8,7 +8,7 @@ import {
   query,
   where,
 } from 'firebase/firestore';
-import { ArrowLeftRight, Loader2, LogOut, ShieldAlert } from 'lucide-react';
+import { Loader2, LogOut, ShieldAlert } from 'lucide-react';
 import {
   auth,
   db,
@@ -29,6 +29,7 @@ import {
   type GlobalSettings,
   type OrderRecord,
   type StaffDirectoryEntry,
+  type StaffInviteRecord,
   type TransactionRecord,
   type UserProfile,
 } from './types';
@@ -39,6 +40,9 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { SalesView } from './components/SalesView';
 import { BuyerView } from './components/BuyerView';
 import { SenderView } from './components/SenderView';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { BrandLogo } from './components/BrandLogo';
 
 function sortByCreatedDesc<T extends { createdAt?: Parameters<typeof toMillis>[0] }>(items: T[]): T[] {
   return [...items].sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
@@ -57,6 +61,7 @@ function AppShell() {
   const [banks, setBanks] = useState<BankAccount[]>([]);
   const [usersList, setUsersList] = useState<UserProfile[]>([]);
   const [staffList, setStaffList] = useState<StaffDirectoryEntry[]>([]);
+  const [staffInvites, setStaffInvites] = useState<StaffInviteRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
   const [settings, setSettings] = useState<GlobalSettings | null>(null);
   const [dataError, setDataError] = useState<string | null>(null);
@@ -77,6 +82,7 @@ function AppShell() {
         setBanks([]);
         setUsersList([]);
         setStaffList([]);
+        setStaffInvites([]);
         setAuditLogs([]);
         setSettings(null);
         setAuthReady(true);
@@ -107,7 +113,6 @@ function AppShell() {
   const uid = profile?.uid ?? null;
   const role = profile?.role ?? null;
   const isActive = profile?.active ?? false;
-  const linkedCustomerId = profile?.customerId ?? null;
 
   // Live profile sync (so role promotion / buyer account linking applies instantly!)
   useEffect(() => {
@@ -197,6 +202,11 @@ function AppShell() {
           onSnapError('staffDirectory')
         ),
         onSnapshot(
+          query(collection(db, 'staffInvites'), limit(100)),
+          (snap) => setStaffInvites(sortByCreatedDesc(snap.docs.map((d) => d.data() as StaffInviteRecord))),
+          onSnapError('staffInvites')
+        ),
+        onSnapshot(
           query(collection(db, 'auditLogs'), limit(150)),
           (snap) => setAuditLogs(sortByCreatedDesc(snap.docs.map((d) => d.data() as AuditLogRecord))),
           onSnapError('auditLogs')
@@ -246,7 +256,7 @@ function AppShell() {
     return () => {
       cleanups.forEach((fn) => fn());
     };
-  }, [authReady, uid, role, isActive, linkedCustomerId]);
+  }, [authReady, uid, role, isActive]);
 
   const myBuyerCustomer = useMemo(() => {
     if (!profile || profile.role !== 'pembeli') return null;
@@ -322,6 +332,7 @@ function AppShell() {
         banks={banks}
         usersList={usersList}
         staffList={staffList}
+        staffInvites={staffInvites}
         auditLogs={auditLogs}
         settings={settings}
         onSignOut={handleSignOut}
@@ -331,30 +342,28 @@ function AppShell() {
 
   // Non-admin clean Top Bar Shell (Sales / Pembeli / Pengirim)
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="min-h-dvh bg-slate-50 flex flex-col">
       <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
-          <div className="inline-flex items-center gap-2 font-bold text-slate-900 tracking-tight whitespace-nowrap shrink-0">
-            <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center">
-              <ArrowLeftRight className="w-4 h-4" />
-            </div>
-            <span>AUFA Exchange</span>
-          </div>
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-8">
+          <BrandLogo variant="header" />
 
-          <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 whitespace-nowrap shrink-0">
+          <div className="hidden md:flex items-center gap-2 text-xs text-slate-500 whitespace-nowrap shrink-0">
             <span className="font-semibold text-slate-800">{profile.name}</span>
             <span aria-hidden="true">·</span>
             <span>{ROLE_LABEL[profile.role]}</span>
           </div>
 
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Keluar
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact />
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Keluar
+            </button>
+          </div>
         </div>
       </header>
 
@@ -376,11 +385,14 @@ function AppShell() {
             banks={banks}
             orders={orders}
             transactions={transactions}
+            businessName={settings?.businessName}
             onProfileUpdated={(name, phone) => setProfile((prev) => (prev ? { ...prev, name, phone } : prev))}
           />
         )}
 
-        {profile.role === 'pengirim' && <SenderView user={profile} orders={orders} />}
+        {profile.role === 'pengirim' && (
+          <SenderView user={profile} orders={orders} businessName={settings?.businessName} />
+        )}
       </main>
     </div>
   );
@@ -391,6 +403,7 @@ export default function App() {
     <ErrorBoundary>
       <ToastProvider>
         <AppShell />
+        <OfflineIndicator />
       </ToastProvider>
     </ErrorBoundary>
   );

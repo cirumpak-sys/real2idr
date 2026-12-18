@@ -4,6 +4,7 @@ import {
   Camera,
   CheckCircle2,
   Copy,
+  FileDown,
   Loader2,
   Plus,
   Upload,
@@ -19,6 +20,7 @@ import {
   type UserProfile,
 } from '../types';
 import { compressImageSecure, fmtIDR, makeId } from '../lib/format';
+import { exportBuyerStatementPdf } from '../lib/pdf';
 import { submitDepositRequest, updateOwnContactPhone } from '../lib/services';
 import { extractFriendlyError } from '../firebase';
 import { useToast } from './ToastProvider';
@@ -32,6 +34,7 @@ interface BuyerViewProps {
   banks: BankAccount[];
   orders: OrderRecord[];
   transactions: TransactionRecord[];
+  businessName?: string;
   onProfileUpdated: (name: string, phone: string) => void;
 }
 
@@ -41,6 +44,7 @@ export function BuyerView({
   banks,
   orders,
   transactions,
+  businessName,
   onProfileUpdated,
 }: BuyerViewProps) {
   const { notify } = useToast();
@@ -214,14 +218,31 @@ export function BuyerView({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowDeposit((v) => !v)}
-          className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-emerald-600 rounded-xl hover:bg-emerald-700 transition-colors whitespace-nowrap"
-        >
-          <Plus className="w-4 h-4" />
-          {showDeposit ? 'Tutup Form Deposit' : 'Ajukan Deposit'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await exportBuyerStatementPdf(customer, orders, transactions, businessName || 'Hamra Exchange');
+                notify('Laporan saldo & riwayat PDF diunduh.', 'success');
+              } catch {
+                notify('Gagal membuat file PDF.', 'error');
+              }
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-slate-800 border border-slate-700 rounded-xl hover:bg-slate-700 transition-colors whitespace-nowrap"
+          >
+            <FileDown className="w-4 h-4" />
+            Unduh PDF
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowDeposit((v) => !v)}
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-emerald-600 rounded-xl hover:bg-emerald-700 transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            {showDeposit ? 'Tutup Form Deposit' : 'Ajukan Deposit'}
+          </button>
+        </div>
       </div>
 
       {/* Multi-Bank Deposit Form */}
@@ -403,7 +424,13 @@ export function BuyerView({
         ) : (
           <div className="space-y-3">
             {orders.map((o) => (
-              <OrderCard key={o.id} order={o} role="pembeli" onViewProof={(ord) => setViewProofOrder(ord)} />
+              <OrderCard
+                key={o.id}
+                order={o}
+                role="pembeli"
+                businessName={businessName}
+                onViewProof={(ord) => setViewProofOrder(ord)}
+              />
             ))}
           </div>
         )}
@@ -415,6 +442,7 @@ export function BuyerView({
         <TxTable
           transactions={transactions}
           isAdminView={false}
+          businessName={businessName}
           onViewProof={(tx) => setViewProofTx(tx)}
         />
       </section>

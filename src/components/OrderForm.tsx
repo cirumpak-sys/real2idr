@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { CheckCircle2, Loader2, UserPlus, Wallet } from 'lucide-react';
 import {
   LIMITS,
@@ -28,9 +28,17 @@ interface OrderFormProps {
   staffList: StaffDirectoryEntry[];
   defaultKurs: number;
   onCreated?: () => void;
+  onOpenAddStaff?: (defaultRole: 'sales' | 'pengirim') => void;
 }
 
-export function OrderForm({ actor, customers, staffList, defaultKurs, onCreated }: OrderFormProps) {
+export function OrderForm({
+  actor,
+  customers,
+  staffList,
+  defaultKurs,
+  onCreated,
+  onOpenAddStaff,
+}: OrderFormProps) {
   const { notify } = useToast();
   const [date, setDate] = useState(todayStr());
   const [customerName, setCustomerName] = useState('');
@@ -38,6 +46,7 @@ export function OrderForm({ actor, customers, staffList, defaultKurs, onCreated 
   const [nominal, setNominal] = useState('');
   const [currency, setCurrency] = useState<CurrencyCode>('SAR');
   const [kurs, setKurs] = useState(String(defaultKurs || 4865));
+  const [kursEdited, setKursEdited] = useState(false);
   const [tujuan, setTujuan] = useState('');
   const [reservasi, setReservasi] = useState('');
   const [ongkir, setOngkir] = useState('');
@@ -47,6 +56,12 @@ export function OrderForm({ actor, customers, staffList, defaultKurs, onCreated 
   const [senderId, setSenderId] = useState('');
   const [deductBalance, setDeductBalance] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!kursEdited && defaultKurs > 0) {
+      setKurs(String(defaultKurs));
+    }
+  }, [defaultKurs, kursEdited]);
 
   const normalizedPhone = normalizePhone(buyerPhone);
   const matchedCustomer = useMemo(() => {
@@ -256,7 +271,10 @@ export function OrderForm({ actor, customers, staffList, defaultKurs, onCreated 
             max={LIMITS.MAX_KURS}
             step="1"
             value={kurs}
-            onChange={(e) => setKurs(e.target.value)}
+            onChange={(e) => {
+              setKursEdited(true);
+              setKurs(e.target.value);
+            }}
             required
             className={`${inputCls} font-mono tabular-nums`}
           />
@@ -332,13 +350,24 @@ export function OrderForm({ actor, customers, staffList, defaultKurs, onCreated 
             </Field>
             <Field label="Pengirim / Kurir (Opsional)">
               <select value={senderId} onChange={(e) => setSenderId(e.target.value)} className={inputCls}>
-                <option value="">Tugaskan nanti</option>
+                <option value="">
+                  {senderOptions.length === 0 ? 'Belum ada pengirim aktif' : 'Tugaskan nanti'}
+                </option>
                 {senderOptions.map((s) => (
                   <option key={s.uid} value={s.uid}>
                     {s.name}
                   </option>
                 ))}
               </select>
+              {senderOptions.length === 0 && onOpenAddStaff && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAddStaff('pengirim')}
+                  className="text-[11px] font-medium text-emerald-700 hover:underline mt-1"
+                >
+                  + Tambah Pengirim sekarang
+                </button>
+              )}
             </Field>
           </>
         ) : (

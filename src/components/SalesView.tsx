@@ -1,7 +1,11 @@
 import { useMemo, useState } from 'react';
-import { MessageCircle, Search, Users } from 'lucide-react';
+import { FileDown, MessageCircle, Search, Users } from 'lucide-react';
 import type { CustomerRecord, GlobalSettings, OrderRecord, OrderStatus, UserProfile } from '../types';
 import { fmtIDR, waLink } from '../lib/format';
+import { exportSalesReportPdf } from '../lib/pdf';
+import { updateOrderNotesBySales } from '../lib/services';
+import { extractFriendlyError } from '../firebase';
+import { useToast } from './ToastProvider';
 import { OrderForm } from './OrderForm';
 import { OrderCard } from './OrderCard';
 import { ProofViewerModal } from './Modal';
@@ -15,9 +19,22 @@ interface SalesViewProps {
 }
 
 export function SalesView({ user, orders, customers, settings }: SalesViewProps) {
+  const { notify } = useToast();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
   const [proofOrder, setProofOrder] = useState<OrderRecord | null>(null);
+
+  const handleUpdateNotes = async (
+    order: OrderRecord,
+    fields: { tujuan: string; reservasi: string; ongkir: string; keterangan: string }
+  ) => {
+    try {
+      await updateOrderNotesBySales(user, order, fields);
+      notify(`Catatan pesanan ${order.id} diperbarui.`, 'success');
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    }
+  };
 
   const commRate = settings?.commissionRate ?? 1;
   const defaultKurs = settings?.defaultKurs ?? 4865;
@@ -86,8 +103,30 @@ export function SalesView({ user, orders, customers, settings }: SalesViewProps)
             <p className="text-xs text-slate-400">Performa Sales</p>
             <h1 className="text-xl font-bold mt-0.5">{user.name}</h1>
           </div>
-          <div className="text-xs text-slate-300 font-mono">
-            Tarif Komisi: <strong className="text-emerald-400">{commRate}%</strong>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="text-xs text-slate-300 font-mono">
+              Tarif Komisi: <strong className="text-emerald-400">{commRate}%</strong>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await exportSalesReportPdf(
+                    user,
+                    filteredOrders,
+                    commRate,
+                    settings?.businessName || 'Hamra Exchange'
+                  );
+                  notify('Laporan pesanan & komisi PDF diunduh.', 'success');
+                } catch {
+                  notify('Gagal membuat file PDF.', 'error');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-800 border border-slate-700 rounded-lg hover:bg-slate-700 transition-colors whitespace-nowrap"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              Unduh PDF
+            </button>
           </div>
         </div>
 
@@ -156,7 +195,9 @@ export function SalesView({ user, orders, customers, settings }: SalesViewProps)
                 key={order.id}
                 order={order}
                 role="sales"
+                businessName={settings?.businessName}
                 onViewProof={(o) => setProofOrder(o)}
+                onUpdateSalesNotes={handleUpdateNotes}
               />
             ))}
           </div>
@@ -189,7 +230,7 @@ export function SalesView({ user, orders, customers, settings }: SalesViewProps)
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {myCustomers.map((c) => {
-                  const link = waLink(c.phone, `Halo ${c.name}, saya ${user.name} dari AUFA Exchange.`);
+                  const link = waLink(c.phone, `Halo ${c.name}, saya ${user.name} dari Hamra Exchange.`);
                   return (
                     <tr key={c.phone} className="hover:bg-slate-50">
                       <td className="py-3 px-4 font-semibold text-slate-900">{c.name}</td>

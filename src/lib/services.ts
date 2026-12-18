@@ -28,6 +28,7 @@ import {
   type OrderStatus,
   type ProofRecord,
   type StaffDirectoryEntry,
+  type StaffInviteRecord,
   type TransactionRecord,
   type TransferStatus,
   type TxDirection,
@@ -73,14 +74,36 @@ export async function writeAudit(
   }
 }
 
+export function isValidEmailFormat(email: string): boolean {
+  return /^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/.test(email.trim().toLowerCase());
+}
+
+async function fetchActiveInviteForEmail(email: string): Promise<StaffInviteRecord | null> {
+  const emailLower = email.trim().toLowerCase();
+  if (!isValidEmailFormat(emailLower)) return null;
+  try {
+    const inviteSnap = await getDoc(doc(db, 'staffInvites', emailLower));
+    if (!inviteSnap.exists()) return null;
+    const data = inviteSnap.data() as StaffInviteRecord;
+    if (data.active && (data.role === 'sales' || data.role === 'pengirim')) {
+      return data;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
   const userRef = doc(db, 'users', authUser.uid);
-  const isBootstrap = authUser.emailVerified && authUser.email === BOOTSTRAP_ADMIN_EMAIL;
+  const emailRaw = clip(authUser.email || '', 200);
+  const emailLower = emailRaw.toLowerCase();
+  const isBootstrap = authUser.emailVerified && emailRaw === BOOTSTRAP_ADMIN_EMAIL;
 
   try {
     const snap = await getDoc(userRef);
     if (snap.exists()) {
-      const existing = snap.data() as UserProfile;
+      let existing = snap.data() as UserProfile;
       // Ensure bootstrap admin always has admin marker & staff directory entry
       if (isBootstrap && existing.role === 'admin') {
         const adminRef = doc(db, 'admins', authUser.uid);
@@ -88,7 +111,7 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
         if (!adminSnap.exists()) {
           await setDoc(adminRef, {
             uid: authUser.uid,
-            email: authUser.email || BOOTSTRAP_ADMIN_EMAIL,
+            email: emailRaw || BOOTSTRAP_ADMIN_EMAIL,
             grantedAt: serverTimestamp(),
             grantedBy: authUser.uid,
           });
@@ -105,20 +128,56 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
             updatedAt: serverTimestamp(),
           });
         }
+      } else if (authUser.emailVerified && existing.role === 'pembeli' && existing.active) {
+        // If Admin pre-registered this email as sales or pengirim after the user signed in earlier, auto-promote
+        const invite = await fetchActiveInviteForEmail(emailLower);
+        if (invite) {
+          const nextName = clip(invite.name || existing.name, LIMITS.NAME_MAX);
+          const nextPhone = invite.phone || existing.phone || '';
+          const batch = writeBatch(db);
+          batch.update(userRef, {
+            role: invite.role,
+            name: nextName,
+            phone: nextPhone,
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(doc(db, 'staffDirectory', authUser.uid), {
+            uid: authUser.uid,
+            name: nextName,
+            role: invite.role,
+            phone: nextPhone,
+            active: true,
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+          const refreshed = await getDoc(userRef);
+          existing = refreshed.data() as UserProfile;
+          await writeAudit(
+            existing,
+            'auth',
+            'Aktivasi Staf Otomatis',
+            `${existing.name} (${existing.email}) otomatis diaktifkan sebagai ${invite.role}.`,
+            existing.uid
+          );
+        }
       }
       return existing;
     }
 
-    const displayName = clip(authUser.displayName || authUser.email?.split('@')[0] || 'Pengguna Baru', LIMITS.NAME_MAX);
-    const email = clip(authUser.email || '', 200);
+    const invite = !isBootstrap && authUser.emailVerified ? await fetchActiveInviteForEmail(emailLower) : null;
+    const displayName = clip(
+      invite?.name || authUser.displayName || emailRaw.split('@')[0] || 'Pengguna Baru',
+      LIMITS.NAME_MAX
+    );
     const photoURL = authUser.photoURL ? clip(authUser.photoURL, 500) : null;
-    const role: UserRole = isBootstrap ? 'admin' : 'pembeli';
+    const role: UserRole = isBootstrap ? 'admin' : invite ? invite.role : 'pembeli';
+    const phone = invite?.phone ? normalizePhone(invite.phone) : '';
 
     const newProfile: Record<string, unknown> = {
       uid: authUser.uid,
       name: displayName,
-      email,
-      phone: '',
+      email: emailRaw,
+      phone,
       role,
       customerId: null,
       active: true,
@@ -132,7 +191,7 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
     if (isBootstrap) {
       batch.set(doc(db, 'admins', authUser.uid), {
         uid: authUser.uid,
-        email,
+        email: emailRaw,
         grantedAt: serverTimestamp(),
         grantedBy: authUser.uid,
       });
@@ -140,7 +199,16 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
         uid: authUser.uid,
         name: displayName,
         role: 'admin',
-        phone: '',
+        phone,
+        active: true,
+        updatedAt: serverTimestamp(),
+      });
+    } else if (invite) {
+      batch.set(doc(db, 'staffDirectory', authUser.uid), {
+        uid: authUser.uid,
+        name: displayName,
+        role: invite.role,
+        phone,
         active: true,
         updatedAt: serverTimestamp(),
       });
@@ -149,7 +217,13 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
 
     const freshSnap = await getDoc(userRef);
     const profile = freshSnap.data() as UserProfile;
-    await writeAudit(profile, 'auth', 'Registrasi Akun', `${profile.name} masuk pertama kali sebagai ${profile.role}`, profile.uid);
+    await writeAudit(
+      profile,
+      'auth',
+      invite ? 'Aktivasi Staf Pertama' : 'Registrasi Akun',
+      `${profile.name} masuk pertama kali sebagai ${profile.role}`,
+      profile.uid
+    );
     return profile;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `users/${authUser.uid}`);
@@ -178,9 +252,9 @@ export async function seedInitialConfig(admin: UserProfile): Promise<void> {
   if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat melakukan inisialisasi.');
   const settingsRef = doc(db, 'settings', 'global');
   const starterBanks = [
-    { id: 'BANK-BCA', bankName: 'BCA', bankAccount: '1234567890', bankHolder: 'AUFA EXCHANGE' },
-    { id: 'BANK-BRI', bankName: 'BRI', bankAccount: '9876543210', bankHolder: 'AUFA EXCHANGE' },
-    { id: 'BANK-BSI', bankName: 'BSI', bankAccount: '5555666677', bankHolder: 'AUFA EXCHANGE' },
+    { id: 'BANK-BCA', bankName: 'BCA', bankAccount: '1234567890', bankHolder: 'HAMRA EXCHANGE' },
+    { id: 'BANK-BRI', bankName: 'BRI', bankAccount: '9876543210', bankHolder: 'HAMRA EXCHANGE' },
+    { id: 'BANK-BSI', bankName: 'BSI', bankAccount: '5555666677', bankHolder: 'HAMRA EXCHANGE' },
   ];
   try {
     const batch = writeBatch(db);
@@ -189,7 +263,7 @@ export async function seedInitialConfig(admin: UserProfile): Promise<void> {
       batch.set(settingsRef, {
         commissionRate: 1,
         defaultKurs: 4865,
-        businessName: 'AUFA Exchange',
+        businessName: 'Hamra Exchange',
         updatedBy: admin.uid,
         updatedAt: serverTimestamp(),
       });
@@ -980,6 +1054,12 @@ export async function updateUserRoleAndProfile(
       batch.delete(staffRef);
     }
 
+    // Revoke any matching staff invite when demoted or deactivated so user cannot auto-reactivate on next login
+    const targetEmailLower = target.email.trim().toLowerCase();
+    if (isValidEmailFormat(targetEmailLower) && (!next.active || next.role === 'pembeli' || next.role === 'admin')) {
+      batch.delete(doc(db, 'staffInvites', targetEmailLower));
+    }
+
     await batch.commit();
     await writeAudit(
       admin,
@@ -990,6 +1070,90 @@ export async function updateUserRoleAndProfile(
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `users/${target.uid}`);
+  }
+}
+
+export async function addOrInviteStaffMember(
+  admin: UserProfile,
+  input: { name: string; email: string; phone: string; role: 'sales' | 'pengirim' },
+  existingUsers: UserProfile[]
+): Promise<'promoted' | 'invited'> {
+  if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat menambahkan Sales atau Pengirim.');
+  const name = clip(input.name, LIMITS.NAME_MAX);
+  const emailLower = input.email.trim().toLowerCase();
+  const phone = normalizePhone(input.phone);
+
+  if (!name) throw new Error('Nama lengkap wajib diisi.');
+  if (!isValidEmailFormat(emailLower)) {
+    throw new Error('Format email Google tidak valid (contoh: nama@gmail.com).');
+  }
+  if (input.phone.trim() && !isValidNormalizedPhone(phone)) {
+    throw new Error('No. WhatsApp tidak valid (8-18 digit angka).');
+  }
+  if (emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
+    throw new Error('Email ini sudah terdaftar sebagai Admin utama.');
+  }
+
+  const matchedUser = existingUsers.find((u) => u.email.trim().toLowerCase() === emailLower);
+  if (matchedUser) {
+    if (matchedUser.role === 'admin') {
+      throw new Error('Akun ini sudah menjadi Admin. Ubah melalui menu Pengguna & Akses jika diperlukan.');
+    }
+    await updateUserRoleAndProfile(admin, matchedUser, {
+      name,
+      phone: phone || matchedUser.phone || '',
+      role: input.role,
+      active: true,
+    });
+    return 'promoted';
+  }
+
+  const inviteRef = doc(db, 'staffInvites', emailLower);
+  try {
+    const existingSnap = await getDoc(inviteRef);
+    const batch = writeBatch(db);
+    if (existingSnap.exists()) {
+      batch.update(inviteRef, {
+        name,
+        phone,
+        role: input.role,
+        active: true,
+        invitedBy: admin.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(inviteRef, {
+        email: emailLower,
+        name,
+        phone,
+        role: input.role,
+        active: true,
+        invitedBy: admin.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    await writeAudit(
+      admin,
+      'user',
+      'Tambah Undangan Staf',
+      `${name} (${emailLower}) didaftarkan sebagai ${input.role}.`,
+      emailLower
+    );
+    return 'invited';
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `staffInvites/${emailLower}`);
+  }
+}
+
+export async function deleteStaffInvite(admin: UserProfile, invite: StaffInviteRecord): Promise<void> {
+  if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat menghapus undangan staf.');
+  try {
+    await deleteDoc(doc(db, 'staffInvites', invite.email));
+    await writeAudit(admin, 'user', 'Hapus Undangan Staf', `${invite.name} (${invite.email}) dihapus.`, invite.email);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `staffInvites/${invite.email}`);
   }
 }
 
