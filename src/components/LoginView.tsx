@@ -27,12 +27,13 @@ export function LoginView({
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     const cleaned = emailInput.trim().toLowerCase();
-    if (!cleaned || !/^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/.test(cleaned)) {
-      setInputError('Masukkan alamat email Google yang sudah terdaftar (contoh: nama@gmail.com).');
+    // Email field is optional so users can log in with 1 tap using Google account picker
+    if (cleaned && !/^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/.test(cleaned)) {
+      setInputError('Format email tidak valid (contoh: nama@gmail.com), atau kosongkan untuk langsung memilih akun Google.');
       return;
     }
     setInputError(null);
-    onLogin(cleaned);
+    onLogin(cleaned || undefined);
   };
 
   const waHref = supportWaLink(
@@ -46,7 +47,7 @@ export function LoginView({
         <div className="flex flex-col items-center text-center mb-6">
           <BrandLogo variant="hero" />
           <p className="text-xs text-slate-500 mt-3 leading-relaxed">
-            Hanya email yang sudah didaftarkan oleh <strong>Admin</strong> atau <strong>PIC / Agen</strong> yang dapat masuk.
+            Masuk dengan akun Google yang sudah didaftarkan oleh <strong>Admin</strong> atau <strong>PIC / Agen</strong>.
           </p>
         </div>
 
@@ -54,7 +55,7 @@ export function LoginView({
           <div className="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2 leading-relaxed">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
             <span>
-              Buka di <strong>Chrome / Safari</strong> agar masuk dengan Google berjalan lancar.
+              Untuk pengalaman masuk paling lancar, buka aplikasi melalui <strong>Chrome</strong> atau <strong>Safari</strong>.
             </span>
           </div>
         )}
@@ -81,27 +82,6 @@ export function LoginView({
         )}
 
         <form onSubmit={handleSubmit} className="space-y-3.5" noValidate>
-          <label className="block space-y-1.5">
-            <span className="block text-xs font-medium text-slate-700">Email Google Terdaftar</span>
-            <div className="relative">
-              <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="email"
-                inputMode="email"
-                autoComplete="email"
-                value={emailInput}
-                onChange={(e) => {
-                  setEmailInput(e.target.value);
-                  if (inputError) setInputError(null);
-                }}
-                placeholder="nama@gmail.com"
-                disabled={loading}
-                className="w-full h-11 pl-9 pr-3 rounded-xl bg-white border border-slate-300 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-colors disabled:opacity-60"
-              />
-            </div>
-            {inputError && <span className="block text-[11px] text-rose-600">{inputError}</span>}
-          </label>
-
           <button
             type="submit"
             disabled={loading}
@@ -133,6 +113,29 @@ export function LoginView({
             )}
             <span>{loading ? 'Menghubungkan...' : 'Masuk dengan Google'}</span>
           </button>
+
+          <label className="block space-y-1.5 pt-1">
+            <span className="block text-[11px] font-medium text-slate-500">
+              Email Google (opsional — jika banyak akun di perangkat)
+            </span>
+            <div className="relative">
+              <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="email"
+                inputMode="email"
+                autoComplete="email"
+                value={emailInput}
+                onChange={(e) => {
+                  setEmailInput(e.target.value);
+                  if (inputError) setInputError(null);
+                }}
+                placeholder="nama@gmail.com (opsional)"
+                disabled={loading}
+                className="w-full h-10 pl-9 pr-3 rounded-xl bg-slate-50 border border-slate-200 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 transition-colors disabled:opacity-60"
+              />
+            </div>
+            {inputError && <span className="block text-[11px] text-rose-600">{inputError}</span>}
+          </label>
         </form>
 
         <div className="mt-5 text-center space-y-2">

@@ -86,7 +86,10 @@ async function fetchActiveInviteForEmail(email: string): Promise<StaffInviteReco
     const inviteSnap = await getDoc(doc(db, 'staffInvites', emailLower));
     if (!inviteSnap.exists()) return null;
     const data = inviteSnap.data() as StaffInviteRecord;
-    if (data.active && (data.role === 'sales' || data.role === 'pengirim' || data.role === 'pembeli')) {
+    if (
+      data.active &&
+      (data.role === 'admin' || data.role === 'sales' || data.role === 'pengirim' || data.role === 'pembeli')
+    ) {
       return data;
     }
     return null;
@@ -145,11 +148,45 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
             updatedAt: serverTimestamp(),
           });
         }
-      } else if (authUser.emailVerified && existing.role === 'pembeli' && existing.active) {
+      } else if (authUser.emailVerified && existing.active) {
         const invite = await fetchActiveInviteForEmail(emailLower);
-        if (invite && (invite.role === 'sales' || invite.role === 'pengirim')) {
+        if (invite && invite.role === 'admin' && existing.role !== 'admin') {
           const nextName = clip(invite.name || existing.name, LIMITS.NAME_MAX);
-          const nextPhone = invite.phone || existing.phone || '';
+          const nextPhone = invite.phone ? normalizePhone(invite.phone) : existing.phone || '';
+          const batch = writeBatch(db);
+          batch.update(userRef, {
+            role: 'admin',
+            name: nextName,
+            phone: nextPhone,
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(doc(db, 'admins', authUser.uid), {
+            uid: authUser.uid,
+            email: emailRaw,
+            grantedAt: serverTimestamp(),
+            grantedBy: authUser.uid,
+          });
+          batch.set(doc(db, 'staffDirectory', authUser.uid), {
+            uid: authUser.uid,
+            name: nextName,
+            role: 'admin',
+            phone: nextPhone,
+            active: true,
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+          const refreshed = await getDoc(userRef);
+          existing = refreshed.data() as UserProfile;
+          await writeAudit(
+            existing,
+            'auth',
+            'Aktivasi Admin Otomatis',
+            `${existing.name} (${existing.email}) otomatis diaktifkan sebagai Admin.`,
+            existing.uid
+          );
+        } else if (invite && existing.role === 'pembeli' && (invite.role === 'sales' || invite.role === 'pengirim')) {
+          const nextName = clip(invite.name || existing.name, LIMITS.NAME_MAX);
+          const nextPhone = invite.phone ? normalizePhone(invite.phone) : existing.phone || '';
           const batch = writeBatch(db);
           batch.update(userRef, {
             role: invite.role,
@@ -175,7 +212,13 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
             `${existing.name} (${existing.email}) otomatis diaktifkan sebagai ${invite.role === 'sales' ? 'PIC / Agen' : 'Pengirim'}.`,
             existing.uid
           );
-        } else if (invite && invite.role === 'pembeli' && invite.customerId && !existing.customerId) {
+        } else if (
+          invite &&
+          existing.role === 'pembeli' &&
+          invite.role === 'pembeli' &&
+          invite.customerId &&
+          !existing.customerId
+        ) {
           try {
             const custRef = doc(db, 'customers', invite.customerId);
             const custSnap = await getDoc(custRef);
@@ -183,7 +226,7 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
               const batch = writeBatch(db);
               batch.update(userRef, {
                 customerId: invite.customerId,
-                phone: invite.phone || existing.phone || invite.customerId,
+                phone: invite.phone ? normalizePhone(invite.phone) : existing.phone || invite.customerId,
                 updatedAt: serverTimestamp(),
               });
               batch.update(custRef, {
@@ -247,7 +290,7 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
 
     const batch = writeBatch(db);
     batch.set(userRef, newProfile);
-    if (isBootstrap) {
+    if (isBootstrap || role === 'admin') {
       batch.set(doc(db, 'admins', authUser.uid), {
         uid: authUser.uid,
         email: emailRaw,
@@ -1203,22 +1246,26 @@ export async function addOrInviteStaffMember(
     name: string;
     email: string;
     phone: string;
-    role: 'sales' | 'pengirim' | 'pembeli';
+    role: 'admin' | 'sales' | 'pengirim' | 'pembeli';
     customerId?: string | null;
   },
   existingUsers: UserProfile[]
-): Promise<'promoted' | 'invited'> {
+): Promise<'promoted' | 'invited' | 'invited_with_customer'> {
   if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat menambahkan akun.');
   const name = clip(input.name, LIMITS.NAME_MAX);
   const emailLower = input.email.trim().toLowerCase();
-  const phone = normalizePhone(input.phone);
+  const phoneRaw = input.phone.trim();
+  const phone = phoneRaw ? normalizePhone(phoneRaw) : '';
 
   if (!name) throw new Error('Nama lengkap wajib diisi.');
   if (!isValidEmailFormat(emailLower)) {
     throw new Error('Format email Google tidak valid (contoh: nama@gmail.com).');
   }
-  if (input.phone.trim() && !isValidNormalizedPhone(phone)) {
-    throw new Error('No. WhatsApp tidak valid (8-18 digit angka).');
+  if (phoneRaw && !isValidNormalizedPhone(phone)) {
+    throw new Error('No. WhatsApp tidak valid (8-18 digit angka, contoh: 081234567890).');
+  }
+  if (input.role === 'pembeli' && !phone) {
+    throw new Error('No. WhatsApp wajib diisi untuk Pembeli agar profil saldo & transaksi langsung aktif.');
   }
   if (emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
     throw new Error('Email ini sudah terdaftar sebagai Admin utama.');
@@ -1226,8 +1273,8 @@ export async function addOrInviteStaffMember(
 
   const matchedUser = existingUsers.find((u) => u.email.trim().toLowerCase() === emailLower);
   if (matchedUser) {
-    if (matchedUser.role === 'admin') {
-      throw new Error('Akun ini sudah menjadi Admin. Ubah melalui menu Pengguna & Akses jika diperlukan.');
+    if (matchedUser.role === 'admin' && input.role !== 'admin') {
+      throw new Error('Akun ini sudah menjadi Admin. Ubah melalui tombol Atur Akses jika diperlukan.');
     }
     await updateUserRoleAndProfile(admin, matchedUser, {
       name,
@@ -1235,6 +1282,17 @@ export async function addOrInviteStaffMember(
       role: input.role,
       active: true,
     });
+    if (input.role === 'pembeli' && (input.customerId || phone)) {
+      await createAndLinkCustomerToUser(admin, {
+        ...matchedUser,
+        name,
+        phone: phone || matchedUser.phone || '',
+        role: 'pembeli',
+      }, {
+        name,
+        phone: input.customerId || phone,
+      });
+    }
     return 'promoted';
   }
 
@@ -1242,12 +1300,52 @@ export async function addOrInviteStaffMember(
   try {
     const existingSnap = await getDoc(inviteRef);
     const batch = writeBatch(db);
+    let resolvedCustomerId: string | null = null;
+    let customerCreated = false;
+
+    if (input.role === 'pembeli') {
+      resolvedCustomerId = input.customerId || phone;
+      if (resolvedCustomerId && isValidNormalizedPhone(resolvedCustomerId)) {
+        const custRef = doc(db, 'customers', resolvedCustomerId);
+        const custSnap = await getDoc(custRef);
+        if (!custSnap.exists()) {
+          batch.set(custRef, {
+            id: resolvedCustomerId,
+            name,
+            phone: resolvedCustomerId,
+            email: emailLower,
+            linkedUid: null,
+            assignedSalesId: admin.uid,
+            assignedSalesName: admin.name,
+            balanceIdr: 0,
+            totalOrders: 0,
+            totalVolumeIdr: 0,
+            firstOrderId: null,
+            autoRegistered: false,
+            notes: 'Dibuat otomatis saat pendaftaran akun pembeli.',
+            active: true,
+            createdBy: admin.uid,
+            lastOrderAt: null,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          customerCreated = true;
+        } else {
+          batch.update(custRef, {
+            name,
+            email: emailLower,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    }
+
     if (existingSnap.exists()) {
       batch.update(inviteRef, {
         name,
         phone,
         role: input.role,
-        customerId: input.role === 'pembeli' ? input.customerId || null : null,
+        customerId: input.role === 'pembeli' ? resolvedCustomerId : null,
         active: true,
         invitedBy: admin.uid,
         updatedAt: serverTimestamp(),
@@ -1258,7 +1356,7 @@ export async function addOrInviteStaffMember(
         name,
         phone,
         role: input.role,
-        customerId: input.role === 'pembeli' ? input.customerId || null : null,
+        customerId: input.role === 'pembeli' ? resolvedCustomerId : null,
         active: true,
         invitedBy: admin.uid,
         createdAt: serverTimestamp(),
@@ -1266,14 +1364,22 @@ export async function addOrInviteStaffMember(
       });
     }
     await batch.commit();
+    const roleName =
+      input.role === 'admin'
+        ? 'Admin'
+        : input.role === 'sales'
+          ? 'PIC / Agen'
+          : input.role === 'pengirim'
+            ? 'Pengirim'
+            : 'Pembeli';
     await writeAudit(
       admin,
       'user',
-      input.role === 'pembeli' ? 'Tambah Undangan Pembeli' : 'Tambah Undangan Staf',
-      `${name} (${emailLower}) didaftarkan sebagai ${input.role === 'sales' ? 'PIC / Agen' : input.role}.`,
+      input.role === 'pembeli' ? 'Tambah Undangan Pembeli' : 'Tambah Undangan Tim',
+      `${name} (${emailLower}) didaftarkan sebagai ${roleName}${customerCreated ? ` · Profil CRM ${resolvedCustomerId} dibuat otomatis` : ''}.`,
       emailLower
     );
-    return 'invited';
+    return customerCreated ? 'invited_with_customer' : 'invited';
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `staffInvites/${emailLower}`);
   }
@@ -1304,44 +1410,50 @@ export async function linkUserToCustomer(
   customer: CustomerRecord
 ): Promise<{ syncedOrders: number; syncedTx: number }> {
   if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat menautkan akun pembeli.');
+  const safePhone = normalizePhone(customer.id || customer.phone);
   try {
     const batch = writeBatch(db);
     batch.update(doc(db, 'users', targetUser.uid), {
       customerId: customer.id,
-      phone: customer.phone,
+      phone: isValidNormalizedPhone(safePhone) ? safePhone : customer.id,
       updatedAt: serverTimestamp(),
     });
     batch.update(doc(db, 'customers', customer.id), {
       linkedUid: targetUser.uid,
+      email: targetUser.email.trim().toLowerCase(),
       updatedAt: serverTimestamp(),
     });
     await batch.commit();
 
     // Sync historical orders and transactions belonging to this customer
-    const ordersSnap = await getDocs(
-      query(collection(db, 'orders'), where('customerId', '==', customer.id), limit(100))
-    );
-    const txSnap = await getDocs(
-      query(collection(db, 'transactions'), where('customerId', '==', customer.id), limit(100))
-    );
-
-    const syncBatch = writeBatch(db);
     let syncedOrders = 0;
-    ordersSnap.forEach((d) => {
-      if ((d.data() as OrderRecord).buyerUid !== targetUser.uid) {
-        syncBatch.update(d.ref, { buyerUid: targetUser.uid, updatedAt: serverTimestamp() });
-        syncedOrders++;
-      }
-    });
     let syncedTx = 0;
-    txSnap.forEach((d) => {
-      if ((d.data() as TransactionRecord).buyerUid !== targetUser.uid) {
-        syncBatch.update(d.ref, { buyerUid: targetUser.uid, updatedAt: serverTimestamp() });
-        syncedTx++;
+    try {
+      const ordersSnap = await getDocs(
+        query(collection(db, 'orders'), where('customerId', '==', customer.id), limit(100))
+      );
+      const txSnap = await getDocs(
+        query(collection(db, 'transactions'), where('customerId', '==', customer.id), limit(100))
+      );
+
+      const syncBatch = writeBatch(db);
+      ordersSnap.forEach((d) => {
+        if ((d.data() as OrderRecord).buyerUid !== targetUser.uid) {
+          syncBatch.update(d.ref, { buyerUid: targetUser.uid, updatedAt: serverTimestamp() });
+          syncedOrders++;
+        }
+      });
+      txSnap.forEach((d) => {
+        if ((d.data() as TransactionRecord).buyerUid !== targetUser.uid) {
+          syncBatch.update(d.ref, { buyerUid: targetUser.uid, updatedAt: serverTimestamp() });
+          syncedTx++;
+        }
+      });
+      if (syncedOrders > 0 || syncedTx > 0) {
+        await syncBatch.commit();
       }
-    });
-    if (syncedOrders > 0 || syncedTx > 0) {
-      await syncBatch.commit();
+    } catch {
+      // Non-blocking: buyer account is already linked cleanly
     }
 
     await writeAudit(
@@ -1354,6 +1466,109 @@ export async function linkUserToCustomer(
     return { syncedOrders, syncedTx };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `customers/${customer.id}`);
+  }
+}
+
+/**
+ * Creates a CRM customer profile (or updates an existing one keyed by WhatsApp phone)
+ * and immediately links it to an authenticated Google buyer account (`users/{uid}`).
+ */
+export async function createAndLinkCustomerToUser(
+  admin: UserProfile,
+  targetUser: UserProfile,
+  input: { name: string; phone: string; notes?: string }
+): Promise<{ customerId: string; created: boolean; syncedOrders: number; syncedTx: number }> {
+  if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat menautkan akun pembeli.');
+  const cleanName = clip(input.name || targetUser.name, LIMITS.NAME_MAX);
+  const phone = normalizePhone(input.phone);
+  if (!cleanName) throw new Error('Nama lengkap pembeli wajib diisi.');
+  if (!isValidNormalizedPhone(phone)) {
+    throw new Error('No. WhatsApp wajib valid (8-18 digit angka, contoh: 081234567890).');
+  }
+
+  const custRef = doc(db, 'customers', phone);
+  try {
+    const snap = await getDoc(custRef);
+    const created = !snap.exists();
+    const batch = writeBatch(db);
+    if (created) {
+      batch.set(custRef, {
+        id: phone,
+        name: cleanName,
+        phone,
+        email: targetUser.email.trim().toLowerCase(),
+        linkedUid: targetUser.uid,
+        assignedSalesId: admin.uid,
+        assignedSalesName: admin.name,
+        balanceIdr: 0,
+        totalOrders: 0,
+        totalVolumeIdr: 0,
+        firstOrderId: null,
+        autoRegistered: false,
+        notes: clip(input.notes || 'Profil dibuat otomatis saat penautan akun Google.', 500),
+        active: true,
+        createdBy: admin.uid,
+        lastOrderAt: null,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.update(custRef, {
+        name: cleanName,
+        email: targetUser.email.trim().toLowerCase(),
+        linkedUid: targetUser.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    batch.update(doc(db, 'users', targetUser.uid), {
+      customerId: phone,
+      phone,
+      name: cleanName,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+
+    let syncedOrders = 0;
+    let syncedTx = 0;
+    if (!created) {
+      try {
+        const ordersSnap = await getDocs(
+          query(collection(db, 'orders'), where('customerId', '==', phone), limit(100))
+        );
+        const txSnap = await getDocs(
+          query(collection(db, 'transactions'), where('customerId', '==', phone), limit(100))
+        );
+        const syncBatch = writeBatch(db);
+        ordersSnap.forEach((d) => {
+          if ((d.data() as OrderRecord).buyerUid !== targetUser.uid) {
+            syncBatch.update(d.ref, { buyerUid: targetUser.uid, updatedAt: serverTimestamp() });
+            syncedOrders++;
+          }
+        });
+        txSnap.forEach((d) => {
+          if ((d.data() as TransactionRecord).buyerUid !== targetUser.uid) {
+            syncBatch.update(d.ref, { buyerUid: targetUser.uid, updatedAt: serverTimestamp() });
+            syncedTx++;
+          }
+        });
+        if (syncedOrders > 0 || syncedTx > 0) {
+          await syncBatch.commit();
+        }
+      } catch {
+        // Non-blocking
+      }
+    }
+
+    await writeAudit(
+      admin,
+      'customer',
+      created ? 'Buat & Tautkan Profil Pembeli' : 'Tautkan Akun Pembeli',
+      `${targetUser.email} ditautkan ke ${cleanName} (${phone}).`,
+      phone
+    );
+    return { customerId: phone, created, syncedOrders, syncedTx };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `customers/${phone}`);
   }
 }
 

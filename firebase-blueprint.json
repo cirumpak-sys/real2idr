@@ -52,7 +52,7 @@
         "email": { "type": "string", "minLength": 5, "maxLength": 200, "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$" },
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
         "phone": { "type": "string", "maxLength": 20, "pattern": "^[0-9]*$" },
-        "role": { "type": "string", "enum": ["sales", "pengirim", "pembeli"] },
+        "role": { "type": "string", "enum": ["admin", "sales", "pengirim", "pembeli"] },
         "customerId": { "type": "string", "maxLength": 20 },
         "active": { "type": "boolean" },
         "invitedBy": { "type": "string", "maxLength": 128 },

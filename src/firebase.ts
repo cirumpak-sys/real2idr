@@ -81,7 +81,16 @@ export function extractFriendlyError(err: unknown): string {
     return 'Proses masuk dibatalkan.';
   }
   if (raw.toLowerCase().includes('popup-blocked')) {
-    return 'Popup masuk diblokir browser. Izinkan popup untuk situs ini lalu coba lagi.';
+    return 'Popup masuk diblokir browser. Izinkan popup atau buka aplikasi di Chrome / Safari lalu coba lagi.';
+  }
+  if (raw.toLowerCase().includes('operation-not-supported-in-this-environment')) {
+    return 'Browser ini tidak mendukung login Google langsung. Silakan buka di Chrome atau Safari.';
+  }
+  if (raw.toLowerCase().includes('network-request-failed')) {
+    return 'Koneksi internet terputus. Periksa jaringan Anda lalu coba lagi.';
+  }
+  if (raw.toLowerCase().includes('unauthorized-domain')) {
+    return 'Domain aplikasi belum diizinkan pada pengaturan autentikasi.';
   }
   if (raw.toLowerCase().includes('quota exceeded')) {
     return 'Kuota harian database tercapai.';

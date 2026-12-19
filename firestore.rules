@@ -100,7 +100,14 @@ service cloud.firestore {
       return isVerifiedUser() &&
         exists(/databases/$(database)/documents/staffInvites/$(email.lower())) &&
         get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.active == true &&
-        get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.role in ['sales', 'pengirim', 'pembeli'];
+        get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.role in ['admin', 'sales', 'pengirim', 'pembeli'];
+    }
+
+    function hasActiveAdminInvite(email) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/staffInvites/$(email.lower())) &&
+        get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.active == true &&
+        get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.role == 'admin';
     }
 
     function hasActiveStaffInvite(email) {
@@ -126,7 +133,7 @@ service cloud.firestore {
         isValidEmailDocId(data.email) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
         data.phone is string && data.phone.size() <= 20 && data.phone.matches('^[0-9]*$') &&
-        data.role in ['sales', 'pengirim', 'pembeli'] &&
+        data.role in ['admin', 'sales', 'pengirim', 'pembeli'] &&
         (!('customerId' in data) || data.customerId == null || isValidPhone(data.customerId)) &&
         data.active is bool &&
         data.invitedBy is string && data.invitedBy.size() >= 1 && data.invitedBy.size() <= 128 &&
@@ -348,6 +355,10 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           (request.auth.uid == uid && incoming().email == request.auth.token.email && (
             (isBootstrapAdminEmail() && incoming().role == 'admin' && incoming().active == true) ||
+            (hasActiveAdminInvite(request.auth.token.email) &&
+              incoming().role == 'admin' &&
+              (!('customerId' in incoming()) || incoming().customerId == null) &&
+              incoming().active == true) ||
             (hasActiveStaffInvite(request.auth.token.email) &&
               incoming().role == invitedRole(request.auth.token.email) &&
               (!('customerId' in incoming()) || incoming().customerId == null) &&
@@ -370,6 +381,12 @@ service cloud.firestore {
             incoming().role == existing().role &&
             incoming().active == existing().active &&
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'photoURL', 'updatedAt'])) ||
+          (request.auth.uid == uid &&
+            existing().active == true &&
+            hasActiveAdminInvite(request.auth.token.email) &&
+            incoming().role == 'admin' &&
+            incoming().active == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'phone', 'name', 'updatedAt'])) ||
           (request.auth.uid == uid &&
             existing().role == 'pembeli' &&
             existing().active == true &&
@@ -397,6 +414,7 @@ service cloud.firestore {
       allow create: if isValidId(uid) && isValidAdminRecord(incoming(), uid) &&
         incoming().grantedAt == request.time && (
           (isBootstrapAdminEmail() && uid == request.auth.uid && incoming().grantedBy == request.auth.uid && incoming().email == request.auth.token.email) ||
+          (hasActiveAdminInvite(request.auth.token.email) && uid == request.auth.uid && incoming().grantedBy == request.auth.uid && incoming().email == request.auth.token.email) ||
           (isAdmin() && incoming().grantedBy == request.auth.uid)
         );
       allow update: if false;
@@ -412,12 +430,22 @@ service cloud.firestore {
           isAdmin() ||
           (isBootstrapAdminEmail() && uid == request.auth.uid && incoming().role == 'admin') ||
           (uid == request.auth.uid &&
+            hasActiveAdminInvite(request.auth.token.email) &&
+            incoming().role == 'admin' &&
+            incoming().active == true) ||
+          (uid == request.auth.uid &&
             hasActiveStaffInvite(request.auth.token.email) &&
             incoming().role == invitedRole(request.auth.token.email) &&
             incoming().active == true)
         );
-      allow update: if isValidId(uid) && isAdmin() && isValidStaffDirectory(incoming(), uid) &&
-        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isVerifiedUser() && isValidStaffDirectory(incoming(), uid) &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (uid == request.auth.uid &&
+            hasActiveAdminInvite(request.auth.token.email) &&
+            incoming().role == 'admin' &&
+            incoming().active == true)
+        );
       allow delete: if isValidId(uid) && isAdmin();
     }
 

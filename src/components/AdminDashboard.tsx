@@ -44,6 +44,7 @@ import { buildLoginInviteMessage, fmtDT, fmtIDR, fmtSAR, supportWaLink, waLink }
 import {
   addOrInviteStaffMember,
   assignOrderSender,
+  createAndLinkCustomerToUser,
   createManualCustomer,
   deleteBankAccount,
   deleteStaffInvite,
@@ -159,7 +160,10 @@ export function AdminDashboard({
   const [savingUser, setSavingUser] = useState(false);
 
   const [linkingUser, setLinkingUser] = useState<UserProfile | null>(null);
+  const [linkMode, setLinkMode] = useState<'existing' | 'create'>('create');
   const [selectedLinkCustId, setSelectedLinkCustId] = useState('');
+  const [linkNewName, setLinkNewName] = useState('');
+  const [linkNewPhone, setLinkNewPhone] = useState('');
   const [linkingBusy, setLinkingBusy] = useState(false);
 
   // Bank form
@@ -172,9 +176,9 @@ export function AdminDashboard({
   } | null>(null);
   const [savingBank, setSavingBank] = useState(false);
 
-  // Add / Invite PIC/Agen, Sender, or Buyer modal
+  // Add / Invite Admin, PIC/Agen, Sender, or Buyer modal
   const [showAddStaff, setShowAddStaff] = useState(false);
-  const [staffRoleInput, setStaffRoleInput] = useState<'sales' | 'pengirim' | 'pembeli'>('sales');
+  const [staffRoleInput, setStaffRoleInput] = useState<'admin' | 'sales' | 'pengirim' | 'pembeli'>('sales');
   const [staffNameInput, setStaffNameInput] = useState('');
   const [staffEmailInput, setStaffEmailInput] = useState('');
   const [staffPhoneInput, setStaffPhoneInput] = useState('');
@@ -452,7 +456,7 @@ export function AdminDashboard({
     }
   };
 
-  const openAddStaffModal = (defaultRole: 'sales' | 'pengirim' | 'pembeli' = 'sales') => {
+  const openAddStaffModal = (defaultRole: 'admin' | 'sales' | 'pengirim' | 'pembeli' = 'sales') => {
     setStaffRoleInput(defaultRole);
     setStaffNameInput('');
     setStaffEmailInput('');
@@ -477,6 +481,11 @@ export function AdminDashboard({
       );
       if (outcome === 'promoted') {
         notify(`${staffNameInput.trim()} langsung diaktifkan sebagai ${ROLE_LABEL[staffRoleInput]}.`, 'success');
+      } else if (outcome === 'invited_with_customer') {
+        notify(
+          `Pembeli ${staffNameInput.trim()} terdaftar & profil saldo/transaksi dibuat otomatis. Saat login pertama dengan Google, langsung aktif!`,
+          'success'
+        );
       } else {
         notify(
           `${staffNameInput.trim()} didaftarkan. Peran ${ROLE_LABEL[staffRoleInput]} otomatis aktif saat masuk dengan Google (${staffEmailInput.trim().toLowerCase()}).`,
@@ -504,17 +513,48 @@ export function AdminDashboard({
     }
   };
 
-  const handleLinkCustomer = async () => {
-    if (!linkingUser || !selectedLinkCustId) return;
-    const customer = customers.find((c) => c.id === selectedLinkCustId);
-    if (!customer) return;
+  const openLinkModal = (u: UserProfile) => {
+    const emailLower = u.email.trim().toLowerCase();
+    const matched =
+      (u.customerId && customers.find((c) => c.id === u.customerId)) ||
+      (u.phone && customers.find((c) => c.id === u.phone || c.phone === u.phone)) ||
+      customers.find((c) => c.email && c.email.trim().toLowerCase() === emailLower) ||
+      null;
+    setLinkingUser(u);
+    setSelectedLinkCustId(matched ? matched.id : '');
+    setLinkNewName(u.name || '');
+    setLinkNewPhone(u.phone || '');
+    setLinkMode(matched ? 'existing' : 'create');
+  };
+
+  const handleLinkCustomer = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!linkingUser || linkingBusy) return;
     setLinkingBusy(true);
     try {
-      const res = await linkUserToCustomer(user, linkingUser, customer);
-      notify(
-        `Akun ditautkan ke ${customer.name} (${res.syncedOrders} order & ${res.syncedTx} transaksi disinkronkan).`,
-        'success'
-      );
+      if (linkMode === 'create') {
+        const res = await createAndLinkCustomerToUser(user, linkingUser, {
+          name: linkNewName,
+          phone: linkNewPhone,
+        });
+        notify(
+          res.created
+            ? `Profil pembeli baru (${res.customerId}) dibuat & langsung ditautkan ke ${linkingUser.email}.`
+            : `Akun ditautkan ke profil ${res.customerId} (${res.syncedOrders} order & ${res.syncedTx} transaksi disinkronkan).`,
+          'success'
+        );
+      } else {
+        const customer = customers.find((c) => c.id === selectedLinkCustId);
+        if (!customer) {
+          notify('Pilih profil pembeli yang valid dari daftar, atau beralih ke tab Buat Profil Baru.', 'error');
+          return;
+        }
+        const res = await linkUserToCustomer(user, linkingUser, customer);
+        notify(
+          `Akun ditautkan ke ${customer.name} (${res.syncedOrders} order & ${res.syncedTx} transaksi disinkronkan).`,
+          'success'
+        );
+      }
       setLinkingUser(null);
       setSelectedLinkCustId('');
     } catch (err) {
@@ -1555,7 +1595,7 @@ export function AdminDashboard({
                   </div>
                   <button
                     type="button"
-                    onClick={() => openAddStaffModal('sales')}
+                    onClick={() => openAddStaffModal(userRoleTab === 'all' ? 'sales' : userRoleTab)}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 whitespace-nowrap"
                   >
                     <Plus className="w-3.5 h-3.5" />
@@ -1563,6 +1603,84 @@ export function AdminDashboard({
                   </button>
                 </div>
               </div>
+
+              {/* Pending Email Invitations visible right inside Users tab */}
+              {(() => {
+                const q = userSearch.trim().toLowerCase();
+                const visibleInvites = pendingStaffInvites.filter((inv) => {
+                  if (userRoleTab !== 'all' && inv.role !== userRoleTab) return false;
+                  if (!q) return true;
+                  return (
+                    inv.name.toLowerCase().includes(q) ||
+                    inv.email.toLowerCase().includes(q) ||
+                    inv.phone.includes(q)
+                  );
+                });
+                if (visibleInvites.length === 0) return null;
+                return (
+                  <section className="bg-amber-50/70 border border-amber-200 rounded-2xl p-4 sm:p-5 space-y-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-amber-900">
+                        Menunggu Login Pertama ({visibleInvites.length})
+                      </h3>
+                      <p className="text-xs text-amber-800/80 mt-0.5">
+                        Email di bawah ini sudah diizinkan masuk dan akan otomatis aktif sesuai peran saat login Google pertama kali.
+                      </p>
+                    </div>
+                    <div className="overflow-x-auto bg-white border border-amber-200 rounded-xl">
+                      <table className="w-full text-left border-collapse text-xs min-w-[600px]">
+                        <thead>
+                          <tr className="bg-amber-50/60 border-b border-amber-200 text-amber-900 font-semibold">
+                            <th className="py-2.5 px-4">Nama &amp; Email Google</th>
+                            <th className="py-2.5 px-4">Peran</th>
+                            <th className="py-2.5 px-4">WhatsApp</th>
+                            <th className="py-2.5 px-4 text-right">Aksi</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {visibleInvites.map((inv) => {
+                            const sendWa = supportWaLink(
+                              inv.phone,
+                              buildLoginInviteMessage(inv.name, inv.email, ROLE_LABEL[inv.role], appUrl)
+                            );
+                            return (
+                              <tr key={inv.email}>
+                                <td className="py-2.5 px-4">
+                                  <div className="font-semibold text-slate-900">{inv.name}</div>
+                                  <div className="text-[11px] text-slate-500">{inv.email}</div>
+                                </td>
+                                <td className="py-2.5 px-4 font-medium text-slate-800">{ROLE_LABEL[inv.role]}</td>
+                                <td className="py-2.5 px-4 font-mono tabular-nums text-slate-600">{inv.phone || '—'}</td>
+                                <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <a
+                                      href={sendWa}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100"
+                                    >
+                                      <MessageCircle className="w-3.5 h-3.5" />
+                                      Kirim Akses WA
+                                    </a>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteInvite(inv)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-md hover:bg-rose-100"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      Hapus
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+                );
+              })()}
 
               <div className="overflow-x-auto bg-white border border-slate-200 rounded-2xl">
                 <table className="w-full text-left border-collapse text-xs min-w-[780px]">
@@ -1600,14 +1718,11 @@ export function AdminDashboard({
                               {u.role === 'pembeli' && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setLinkingUser(u);
-                                    setSelectedLinkCustId(u.customerId || u.phone || '');
-                                  }}
+                                  onClick={() => openLinkModal(u)}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100"
                                 >
                                   <Link2 className="w-3.5 h-3.5" />
-                                  Tautkan Pembeli
+                                  {linkedCust ? 'Ganti Tautan' : 'Tautkan Pembeli'}
                                 </button>
                               )}
                               <button
@@ -2152,51 +2267,126 @@ export function AdminDashboard({
           title="Tautkan Akun Google ke Data Pembeli"
           subtitle={`${linkingUser.name} (${linkingUser.email})`}
           onClose={() => setLinkingUser(null)}
+          maxWidthClass="max-w-md"
         >
-          <div className="space-y-4">
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Pilih data pembeli (CRM) berdasarkan nomor WhatsApp yang telah diverifikasi. Semua riwayat pesanan dan transaksi pembeli tersebut akan otomatis tersinkron ke akun Google ini.
-            </p>
-            <select
-              aria-label="Profil pembeli"
-              value={selectedLinkCustId}
-              onChange={(e) => setSelectedLinkCustId(e.target.value)}
-              className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm bg-white focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
-            >
-              <option value="">Pilih profil pembeli...</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} · {c.phone} (Saldo {fmtIDR(c.balanceIdr)})
-                </option>
-              ))}
-            </select>
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setLinkingUser(null)} className="px-4 py-2 text-sm border border-slate-200 rounded-lg">
-                Batal
+          <form onSubmit={handleLinkCustomer} className="space-y-4">
+            <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setLinkMode('create')}
+                className={`py-2 text-xs font-semibold rounded-md transition-colors ${
+                  linkMode === 'create' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Buat Profil Baru
               </button>
               <button
                 type="button"
-                disabled={!selectedLinkCustId || linkingBusy}
-                onClick={handleLinkCustomer}
-                className="px-4 py-2 text-sm font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-50"
+                onClick={() => setLinkMode('existing')}
+                className={`py-2 text-xs font-semibold rounded-md transition-colors ${
+                  linkMode === 'existing' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
               >
-                {linkingBusy ? 'Menautkan...' : 'Tautkan & Sinkronkan'}
+                Pilih Profil CRM ({customers.length})
               </button>
             </div>
-          </div>
+
+            {linkMode === 'create' ? (
+              <div className="space-y-3">
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Buat profil pembeli baru langsung dari akun ini (atau otomatis sinkron jika nomor WhatsApp sudah ada di CRM).
+                </p>
+                <label className="block space-y-1">
+                  <span className="block text-xs font-medium text-slate-600">Nama Lengkap Pembeli *</span>
+                  <input
+                    type="text"
+                    value={linkNewName}
+                    onChange={(e) => setLinkNewName(e.target.value)}
+                    placeholder="Contoh: Ahmad Ufuq"
+                    maxLength={LIMITS.NAME_MAX}
+                    required
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="block text-xs font-medium text-slate-600">No. WhatsApp Pembeli *</span>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={linkNewPhone}
+                    onChange={(e) => setLinkNewPhone(e.target.value)}
+                    placeholder="08xxxxxxxxxx"
+                    maxLength={22}
+                    required
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+                  />
+                </label>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Pilih data pembeli (CRM) yang sudah ada. Semua riwayat pesanan dan transaksi pembeli tersebut akan otomatis tersinkron ke akun Google ini.
+                </p>
+                {customers.length === 0 ? (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                    Belum ada profil pembeli di CRM. Gunakan tab <strong>Buat Profil Baru</strong> di atas untuk membuat dan langsung menautkan akun ini.
+                  </div>
+                ) : (
+                  <select
+                    aria-label="Profil pembeli"
+                    value={selectedLinkCustId}
+                    onChange={(e) => setSelectedLinkCustId(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm bg-white focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  >
+                    <option value="">Pilih profil pembeli...</option>
+                    {customers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} · {c.phone} (Saldo {fmtIDR(c.balanceIdr)})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setLinkingUser(null)}
+                className="px-4 py-2 text-sm border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  linkingBusy ||
+                  (linkMode === 'existing' ? !selectedLinkCustId : !linkNewName.trim() || !linkNewPhone.trim())
+                }
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed"
+              >
+                {linkingBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                {linkingBusy
+                  ? 'Menautkan...'
+                  : linkMode === 'create'
+                    ? 'Buat & Tautkan'
+                    : 'Tautkan & Sinkronkan'}
+              </button>
+            </div>
+          </form>
         </Modal>
       )}
 
       {showAddStaff && (
         <Modal
           title="Daftarkan Akun Baru"
-          subtitle="Hanya email yang didaftarkan di sini (atau pembeli yang ditambahkan PIC / Agen) yang dapat masuk ke aplikasi."
+          subtitle="Tambahkan Admin, PIC / Agen, Pengirim, atau Pembeli. Akun otomatis aktif sesuai peran saat masuk dengan Google."
           onClose={() => setShowAddStaff(false)}
           maxWidthClass="max-w-md"
         >
           <form onSubmit={handleSaveStaff} className="space-y-4">
-            <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-lg">
-              {(['sales', 'pengirim', 'pembeli'] as const).map((r) => (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-slate-100 rounded-lg">
+              {(['admin', 'sales', 'pengirim', 'pembeli'] as const).map((r) => (
                 <button
                   key={r}
                   type="button"
@@ -2205,7 +2395,7 @@ export function AdminDashboard({
                     staffRoleInput === r ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {r === 'sales' ? 'PIC / Agen' : r === 'pengirim' ? 'Pengirim' : 'Pembeli'}
+                  {r === 'admin' ? 'Admin' : r === 'sales' ? 'PIC / Agen' : r === 'pengirim' ? 'Pengirim' : 'Pembeli'}
                 </button>
               ))}
             </div>
@@ -2217,11 +2407,13 @@ export function AdminDashboard({
                 value={staffNameInput}
                 onChange={(e) => setStaffNameInput(e.target.value)}
                 placeholder={
-                  staffRoleInput === 'sales'
-                    ? 'Contoh: Budi Santoso'
-                    : staffRoleInput === 'pengirim'
-                      ? 'Contoh: Hasan Kurir'
-                      : 'Contoh: Ahmad Ufuq'
+                  staffRoleInput === 'admin'
+                    ? 'Contoh: Admin Hamra'
+                    : staffRoleInput === 'sales'
+                      ? 'Contoh: Budi Santoso'
+                      : staffRoleInput === 'pengirim'
+                        ? 'Contoh: Hasan Kurir'
+                        : 'Contoh: Ahmad Ufuq'
                 }
                 maxLength={LIMITS.NAME_MAX}
                 required
@@ -2245,14 +2437,16 @@ export function AdminDashboard({
               {staffEmailInput.trim().includes('@') && (
                 <span className="block text-[11px] pt-0.5 text-slate-500">
                   {usersList.some((u) => u.email.trim().toLowerCase() === staffEmailInput.trim().toLowerCase())
-                    ? 'Akun sudah terdaftar — peran akan langsung diaktifkan sekarang.'
+                    ? 'Akun sudah terdaftar — peran akan langsung diperbarui sekarang.'
                     : 'Akun belum login — otomatis aktif saat masuk pertama kali dengan Google.'}
                 </span>
               )}
             </label>
 
             <label className="block space-y-1">
-              <span className="block text-xs font-medium text-slate-600">No. WhatsApp (opsional)</span>
+              <span className="block text-xs font-medium text-slate-600">
+                No. WhatsApp {staffRoleInput === 'pembeli' ? '*' : '(opsional)'}
+              </span>
               <input
                 type="tel"
                 inputMode="tel"
@@ -2260,8 +2454,14 @@ export function AdminDashboard({
                 onChange={(e) => setStaffPhoneInput(e.target.value)}
                 placeholder="08xxxxxxxxxx"
                 maxLength={22}
+                required={staffRoleInput === 'pembeli'}
                 className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
               />
+              {staffRoleInput === 'pembeli' && (
+                <span className="block text-[11px] text-emerald-700">
+                  Profil saldo &amp; riwayat transaksi pembeli dibuat otomatis sehingga tidak perlu ditautkan manual.
+                </span>
+              )}
             </label>
 
             <div className="flex justify-end gap-2 pt-1">
@@ -2278,9 +2478,7 @@ export function AdminDashboard({
                 className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
               >
                 {savingStaff && <Loader2 className="w-4 h-4 animate-spin" />}
-                {savingStaff
-                  ? 'Menyimpan...'
-                  : `Simpan ${staffRoleInput === 'sales' ? 'PIC / Agen' : staffRoleInput === 'pengirim' ? 'Pengirim' : 'Pembeli'}`}
+                {savingStaff ? 'Menyimpan...' : `Simpan ${ROLE_LABEL[staffRoleInput]}`}
               </button>
             </div>
           </form>

@@ -98,7 +98,7 @@ export interface StaffInviteRecord {
   email: string;
   name: string;
   phone: string;
-  role: 'sales' | 'pengirim' | 'pembeli';
+  role: 'admin' | 'sales' | 'pengirim' | 'pembeli';
   customerId?: string | null;
   active: boolean;
   invitedBy: string;
