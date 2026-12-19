@@ -56,6 +56,10 @@ export function OrderForm({
   const [salesId, setSalesId] = useState('');
   const [senderId, setSenderId] = useState('');
   const [deductBalance, setDeductBalance] = useState(false);
+  const [isTermDeposit, setIsTermDeposit] = useState(false);
+  const [termDepositAmountIdr, setTermDepositAmountIdr] = useState('');
+  const [termDepositDueDate, setTermDepositDueDate] = useState('');
+  const [termDepositNote, setTermDepositNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -98,6 +102,10 @@ export function OrderForm({
     setSalesId('');
     setSenderId('');
     setDeductBalance(false);
+    setIsTermDeposit(false);
+    setTermDepositAmountIdr('');
+    setTermDepositDueDate('');
+    setTermDepositNote('');
   };
 
   const handleSelectExisting = (c: CustomerRecord) => {
@@ -127,8 +135,13 @@ export function OrderForm({
           statusTransfer,
           keterangan,
           salesId: actor.role === 'admin' ? salesId : actor.uid,
-          senderId: actor.role === 'admin' ? senderId : undefined,
+          senderId: actor.role === 'admin' || actor.role === 'sales' ? senderId || undefined : undefined,
           deductBalance: actor.role === 'admin' && deductBalance && canDeduct,
+          isTermDeposit,
+          termDepositAmountIdr: isTermDeposit ? Number(termDepositAmountIdr || 0) : 0,
+          termDepositDueDate: isTermDeposit ? termDepositDueDate : null,
+          termDepositNote: isTermDeposit ? termDepositNote : null,
+          termDepositStatus: isTermDeposit ? 'active' : 'none',
         },
         staffList
       );
@@ -263,7 +276,7 @@ export function OrderForm({
           <label htmlFor="order-nominal" className="block text-xs font-medium text-slate-600">
             Nominal &amp; Mata Uang *
           </label>
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="grid grid-cols-[minmax(0,1fr)_5.75rem] gap-2">
             <input
               id="order-nominal"
               type="number"
@@ -275,13 +288,13 @@ export function OrderForm({
               onChange={(e) => setNominal(e.target.value)}
               placeholder="Contoh: 5000"
               required
-              className={`${baseControlCls} flex-1 min-w-0 font-mono tabular-nums`}
+              className={`${baseControlCls} w-full min-w-0 font-mono tabular-nums`}
             />
             <select
               aria-label="Mata Uang"
               value={currency}
               onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-              className={`${baseControlCls} w-24 shrink-0 font-semibold`}
+              className={`${baseControlCls} w-full font-semibold`}
             >
               <option value="SAR">SAR</option>
               <option value="IDR">IDR</option>
@@ -402,11 +415,25 @@ export function OrderForm({
             </div>
           </>
         ) : (
-          <Field label="PIC / Agen Penanggung Jawab">
-            <div className="h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center text-sm text-slate-700 font-medium">
-              {actor.name}
-            </div>
-          </Field>
+          <>
+            <Field label="PIC / Agen Penanggung Jawab">
+              <div className="h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center text-sm text-slate-700 font-medium">
+                {actor.name}
+              </div>
+            </Field>
+            <Field label="Pengirim / Kurir (Opsional)">
+              <select value={senderId} onChange={(e) => setSenderId(e.target.value)} className={inputCls}>
+                <option value="">
+                  {senderOptions.length === 0 ? 'Belum ada pengirim aktif' : 'Pilih pengirim / nanti'}
+                </option>
+                {senderOptions.map((s) => (
+                  <option key={s.uid} value={s.uid}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </>
         )}
 
         <div className="sm:col-span-2 lg:col-span-3">
@@ -421,6 +448,59 @@ export function OrderForm({
             />
           </Field>
         </div>
+      </div>
+
+      {/* Optional Deposit Berjangka Agreement */}
+      <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+        <label className="flex items-start gap-2.5 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={isTermDeposit}
+            onChange={(e) => setIsTermDeposit(e.target.checked)}
+            className="w-4 h-4 mt-0.5 accent-blue-600 rounded"
+          />
+          <div>
+            <div className="text-sm font-medium text-slate-900">Aktifkan Sistem Deposit Berjangka</div>
+            <div className="text-xs text-slate-500">
+              Catat kesepakatan DP / cicilan dan tanggal jatuh tempo bersama pembeli.
+            </div>
+          </div>
+        </label>
+        {isTermDeposit && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+            <Field label="DP / Deposit Awal (IDR)">
+              <input
+                type="number"
+                inputMode="numeric"
+                min="0"
+                max={LIMITS.MAX_AMOUNT_IDR}
+                step="1"
+                value={termDepositAmountIdr}
+                onChange={(e) => setTermDepositAmountIdr(e.target.value)}
+                placeholder="Contoh: 5000000"
+                className={`${inputCls} font-mono tabular-nums`}
+              />
+            </Field>
+            <Field label="Tanggal Jatuh Tempo">
+              <input
+                type="date"
+                value={termDepositDueDate}
+                onChange={(e) => setTermDepositDueDate(e.target.value)}
+                className={inputCls}
+              />
+            </Field>
+            <Field label="Catatan Kesepakatan">
+              <input
+                type="text"
+                value={termDepositNote}
+                onChange={(e) => setTermDepositNote(e.target.value)}
+                placeholder="Contoh: Pelunasan 2x sebelum berangkat"
+                maxLength={300}
+                className={inputCls}
+              />
+            </Field>
+          </div>
+        )}
       </div>
 
       {actor.role === 'admin' && matchedCustomer && (

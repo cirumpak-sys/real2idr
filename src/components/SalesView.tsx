@@ -5,12 +5,20 @@ import type {
   GlobalSettings,
   OrderRecord,
   OrderStatus,
+  StaffDirectoryEntry,
   StaffInviteRecord,
   UserProfile,
 } from '../types';
 import { buildLoginInviteMessage, fmtIDR, supportWaLink, waLink } from '../lib/format';
 import { exportSalesReportPdf } from '../lib/pdf';
-import { deleteStaffInvite, registerBuyerByStaff, updateOrderNotesBySales } from '../lib/services';
+import {
+  assignSenderAndPrepareBySales,
+  deleteStaffInvite,
+  registerBuyerByStaff,
+  updateOrderNotesBySales,
+  updateOrderTermDeposit,
+  type TermDepositInput,
+} from '../lib/services';
 import { extractFriendlyError } from '../firebase';
 import { useToast } from './ToastProvider';
 import { OrderForm } from './OrderForm';
@@ -23,14 +31,15 @@ interface SalesViewProps {
   user: UserProfile;
   orders: OrderRecord[];
   customers: CustomerRecord[];
+  staffList: StaffDirectoryEntry[];
   buyerInvites: StaffInviteRecord[];
   settings: GlobalSettings | null;
 }
 
-export function SalesView({ user, orders, customers, buyerInvites, settings }: SalesViewProps) {
+export function SalesView({ user, orders, customers, staffList, buyerInvites, settings }: SalesViewProps) {
   const { notify } = useToast();
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'unassigned' | OrderStatus>('all');
   const [proofOrder, setProofOrder] = useState<OrderRecord | null>(null);
 
   // Add buyer modal (PIC / Agen can ONLY register buyers)
@@ -48,6 +57,29 @@ export function SalesView({ user, orders, customers, buyerInvites, settings }: S
     try {
       await updateOrderNotesBySales(user, order, fields);
       notify(`Catatan pesanan ${order.id} diperbarui.`, 'success');
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    }
+  };
+
+  const handleAssignSender = async (order: OrderRecord, sender: StaffDirectoryEntry) => {
+    try {
+      await assignSenderAndPrepareBySales(user, order, sender);
+      notify(`Pesanan ${order.id} disiapkan & ditugaskan ke ${sender.name}.`, 'success');
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    }
+  };
+
+  const handleUpdateTermDeposit = async (order: OrderRecord, input: TermDepositInput) => {
+    try {
+      await updateOrderTermDeposit(user, order, input);
+      notify(
+        input.isTermDeposit
+          ? `Deposit Berjangka pesanan ${order.id} disimpan.`
+          : `Deposit Berjangka pesanan ${order.id} dinonaktifkan.`,
+        'success'
+      );
     } catch (err) {
       notify(extractFriendlyError(err), 'error');
     }
@@ -125,7 +157,11 @@ export function SalesView({ user, orders, customers, buyerInvites, settings }: S
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
     return orders.filter((o) => {
-      if (statusFilter !== 'all' && o.status !== statusFilter) return false;
+      if (statusFilter === 'unassigned') {
+        if (o.salesId !== 'unassigned') return false;
+      } else if (statusFilter !== 'all' && o.status !== statusFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         o.id.toLowerCase().includes(q) ||
@@ -134,6 +170,11 @@ export function SalesView({ user, orders, customers, buyerInvites, settings }: S
       );
     });
   }, [orders, search, statusFilter]);
+
+  const unassignedCount = useMemo(
+    () => orders.filter((o) => o.salesId === 'unassigned').length,
+    [orders]
+  );
 
   const myCustomers = useMemo(() => {
     const map = new Map<
@@ -262,12 +303,12 @@ export function SalesView({ user, orders, customers, buyerInvites, settings }: S
       {/* Create Order with Auto-Register Buyer */}
       <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6">
         <div className="mb-5">
-          <h2 className="text-base font-semibold text-slate-900">Buat Pesanan Baru</h2>
+          <h2 className="text-base font-semibold text-slate-900">Siapkan / Buat Pesanan</h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Masukkan nomor WhatsApp pembeli (dan email Google opsional agar pembeli dapat masuk). Pembeli baru otomatis terdaftar saat pesanan pertama disimpan.
+            Pilih pengirim sesuai ketersediaan Cash SAR, atau aktifkan sistem Deposit Berjangka sesuai kesepakatan dengan pembeli.
           </p>
         </div>
-        <OrderForm actor={user} customers={customers} staffList={[]} defaultKurs={defaultKurs} />
+        <OrderForm actor={user} customers={customers} staffList={staffList} defaultKurs={defaultKurs} />
       </section>
 
       {/* Orders List */}
@@ -290,10 +331,13 @@ export function SalesView({ user, orders, customers, buyerInvites, settings }: S
             </div>
             <select
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as 'all' | OrderStatus)}
+              onChange={(e) => setStatusFilter(e.target.value as 'all' | 'unassigned' | OrderStatus)}
               className="h-9 px-3 rounded-lg border border-slate-300 text-xs font-medium bg-white focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
             >
-              <option value="all">Semua Status</option>
+              <option value="all">Semua Pesanan</option>
+              <option value="unassigned">
+                Baru dari Pembeli{unassignedCount > 0 ? ` (${unassignedCount})` : ''}
+              </option>
               <option value="pending">Menunggu</option>
               <option value="processing">Diproses</option>
               <option value="sent">Terkirim</option>
@@ -314,8 +358,12 @@ export function SalesView({ user, orders, customers, buyerInvites, settings }: S
                 key={order.id}
                 order={order}
                 role="sales"
+                staffList={staffList}
+                cashSarBalance={settings?.cashSarBalance ?? 0}
                 businessName={settings?.businessName}
                 supportPhone={settings?.supportPhone}
+                onAssignSender={handleAssignSender}
+                onUpdateTermDeposit={handleUpdateTermDeposit}
                 onViewProof={(o) => setProofOrder(o)}
                 onUpdateSalesNotes={handleUpdateNotes}
               />

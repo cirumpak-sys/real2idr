@@ -30,6 +30,7 @@ import {
   type PublicContact,
   type StaffDirectoryEntry,
   type StaffInviteRecord,
+  type TermDepositStatus,
   type TransactionRecord,
   type TransferStatus,
   type TxDirection,
@@ -425,6 +426,11 @@ export interface CreateOrderInput {
   senderId?: string;
   deductBalance?: boolean;
   autoNotes?: string;
+  isTermDeposit?: boolean;
+  termDepositAmountIdr?: number;
+  termDepositDueDate?: string | null;
+  termDepositNote?: string | null;
+  termDepositStatus?: TermDepositStatus;
 }
 
 export interface CreateOrderResult {
@@ -491,7 +497,7 @@ export async function createOrderWithAutoCustomer(
   let senderId: string | null = null;
   let senderName: string | null = null;
   let senderPhone = '';
-  if (actor.role === 'admin' && input.senderId) {
+  if ((actor.role === 'admin' || actor.role === 'sales') && input.senderId) {
     const foundSender = staffList.find((s) => s.uid === input.senderId && s.role === 'pengirim' && s.active);
     if (foundSender) {
       senderId = foundSender.uid;
@@ -620,12 +626,17 @@ export async function createOrderWithAutoCustomer(
         senderName,
         senderPhone,
         keterangan: clip(input.keterangan, LIMITS.KETERANGAN_MAX),
-        status: 'pending',
+        status: actor.role === 'sales' && senderId ? 'processing' : 'pending',
         hasSenderProof: false,
         senderProofId: null,
         senderProofAt: null,
         createdBy: actor.uid,
         createdByRole: actor.role,
+        isTermDeposit: Boolean(input.isTermDeposit),
+        termDepositAmountIdr: input.isTermDeposit ? Math.max(0, Math.round(Number(input.termDepositAmountIdr || 0))) : 0,
+        termDepositDueDate: input.isTermDeposit && input.termDepositDueDate ? clip(input.termDepositDueDate, 20) : null,
+        termDepositNote: input.isTermDeposit && input.termDepositNote ? clip(input.termDepositNote, 300) : null,
+        termDepositStatus: input.isTermDeposit ? (input.termDepositStatus || 'active') : 'none',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -786,11 +797,18 @@ export async function updateOrderNotesBySales(
   order: OrderRecord,
   fields: { tujuan: string; reservasi: string; ongkir: string; keterangan: string }
 ): Promise<void> {
-  if (sales.role !== 'sales' || order.salesId !== sales.uid || order.status !== 'pending') {
-    throw new Error('Hanya catatan pesanan pending milik Anda yang dapat diubah.');
+  if (
+    sales.role !== 'sales' ||
+    (order.salesId !== sales.uid && order.salesId !== 'unassigned') ||
+    (order.status !== 'pending' && order.status !== 'processing')
+  ) {
+    throw new Error('Hanya catatan pesanan menunggu / diproses milik Anda yang dapat diubah.');
   }
   try {
     await updateDoc(doc(db, 'orders', order.id), {
+      salesId: sales.uid,
+      salesName: sales.name,
+      salesPhone: sales.phone || '',
       tujuan: clip(fields.tujuan, LIMITS.TUJUAN_MAX),
       reservasi: clip(fields.reservasi, LIMITS.RESERVASI_MAX),
       ongkir: clip(fields.ongkir, LIMITS.ONGKIR_MAX),
@@ -799,6 +817,314 @@ export async function updateOrderNotesBySales(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `orders/${order.id}`);
+  }
+}
+
+export interface TermDepositInput {
+  isTermDeposit: boolean;
+  termDepositAmountIdr: number;
+  termDepositDueDate: string;
+  termDepositNote: string;
+  termDepositStatus: TermDepositStatus;
+  statusTransfer?: TransferStatus;
+}
+
+/**
+ * Allows PIC / Agen (claiming unassigned orders if needed) to assign a Pengirim
+ * and transition the order from `pending` to `processing`.
+ */
+export async function assignSenderAndPrepareBySales(
+  sales: UserProfile,
+  order: OrderRecord,
+  sender: StaffDirectoryEntry
+): Promise<void> {
+  if (sales.role !== 'sales') {
+    throw new Error('Hanya PIC / Agen yang dapat menggunakan aksi ini.');
+  }
+  if (order.salesId !== sales.uid && order.salesId !== 'unassigned') {
+    throw new Error('Pesanan ini sudah ditangani oleh PIC / Agen lain.');
+  }
+  if (order.status !== 'pending' && order.status !== 'processing') {
+    throw new Error('Pengirim hanya dapat dipilih saat pesanan berstatus Menunggu atau Diproses.');
+  }
+  const nextStatus: OrderStatus = order.status === 'pending' ? 'processing' : order.status;
+  try {
+    await updateDoc(doc(db, 'orders', order.id), {
+      salesId: sales.uid,
+      salesName: sales.name,
+      salesPhone: sales.phone || '',
+      senderId: sender.uid,
+      senderName: sender.name,
+      senderPhone: sender.phone || '',
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+    await writeAudit(
+      sales,
+      'order',
+      'Siapkan Pesanan & Pilih Pengirim',
+      `${order.id} disiapkan oleh ${sales.name} & ditugaskan ke ${sender.name}.`,
+      order.id
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `orders/${order.id}`);
+  }
+}
+
+/**
+ * Allows PIC / Agen or Admin to configure or update a Deposit Berjangka agreement on an order.
+ */
+export async function updateOrderTermDeposit(
+  actor: UserProfile,
+  order: OrderRecord,
+  input: TermDepositInput
+): Promise<void> {
+  if (actor.role !== 'admin' && actor.role !== 'sales') {
+    throw new Error('Hanya Admin atau PIC / Agen yang dapat mengatur Deposit Berjangka.');
+  }
+  if (actor.role === 'sales') {
+    if (order.salesId !== actor.uid && order.salesId !== 'unassigned') {
+      throw new Error('Pesanan ini sudah ditangani oleh PIC / Agen lain.');
+    }
+    if (order.status !== 'pending' && order.status !== 'processing') {
+      throw new Error('Kesepakatan Deposit Berjangka hanya dapat diubah sebelum pesanan terkirim.');
+    }
+  } else if (order.status === 'completed' || order.status === 'cancelled') {
+    throw new Error('Pesanan sudah selesai atau dibatalkan.');
+  }
+
+  const amountIdr = input.isTermDeposit ? Math.round(Number(input.termDepositAmountIdr || 0)) : 0;
+  if (!Number.isFinite(amountIdr) || amountIdr < 0 || amountIdr > LIMITS.MAX_AMOUNT_IDR) {
+    throw new Error('Nominal DP / Deposit Berjangka tidak valid.');
+  }
+  const status: TermDepositStatus = input.isTermDeposit ? input.termDepositStatus || 'active' : 'none';
+  const payload: Record<string, unknown> = {
+    isTermDeposit: Boolean(input.isTermDeposit),
+    termDepositAmountIdr: amountIdr,
+    termDepositDueDate: input.isTermDeposit && input.termDepositDueDate ? clip(input.termDepositDueDate, 20) : null,
+    termDepositNote: input.isTermDeposit && input.termDepositNote ? clip(input.termDepositNote, 300) : null,
+    termDepositStatus: status,
+    updatedAt: serverTimestamp(),
+  };
+  if (input.statusTransfer) {
+    payload.statusTransfer = input.statusTransfer;
+  }
+  if (actor.role === 'sales') {
+    payload.salesId = actor.uid;
+    payload.salesName = actor.name;
+    payload.salesPhone = actor.phone || '';
+  }
+
+  try {
+    await updateDoc(doc(db, 'orders', order.id), payload);
+    await writeAudit(
+      actor,
+      'order',
+      input.isTermDeposit ? 'Atur Deposit Berjangka' : 'Nonaktifkan Deposit Berjangka',
+      `${order.id}${input.isTermDeposit ? ` · DP Rp ${amountIdr.toLocaleString('id-ID')}${input.termDepositDueDate ? ` · Jatuh tempo ${input.termDepositDueDate}` : ''}` : ''}`,
+      order.id
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `orders/${order.id}`);
+  }
+}
+
+/**
+ * Allows an authenticated but unlinked buyer (`role === 'pembeli'`) to self-activate
+ * their CRM profile keyed by WhatsApp phone so they can immediately order & deposit.
+ */
+export async function selfLinkBuyerProfile(
+  buyer: UserProfile,
+  nameRaw: string,
+  phoneRaw: string
+): Promise<string> {
+  if (buyer.role !== 'pembeli') {
+    throw new Error('Fitur ini hanya untuk akun Pembeli.');
+  }
+  const cleanName = clip(nameRaw || buyer.name, LIMITS.NAME_MAX);
+  const phone = normalizePhone(phoneRaw);
+  if (!cleanName) throw new Error('Nama lengkap wajib diisi.');
+  if (!isValidNormalizedPhone(phone)) {
+    throw new Error('Nomor WhatsApp wajib valid (8-18 digit angka, contoh: 081234567890).');
+  }
+
+  const custRef = doc(db, 'customers', phone);
+  const userRef = doc(db, 'users', buyer.uid);
+  const emailLower = buyer.email.trim().toLowerCase();
+
+  try {
+    let exists = false;
+    try {
+      const snap = await getDoc(custRef);
+      exists = snap.exists();
+      if (exists) {
+        const data = snap.data() as CustomerRecord;
+        if (data.linkedUid && data.linkedUid !== buyer.uid) {
+          throw new Error('Nomor WhatsApp ini sudah terhubung ke akun Google lain. Hubungi Admin untuk bantuan.');
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('sudah terhubung')) throw err;
+      throw new Error(
+        'Nomor WhatsApp ini mungkin sudah tercatat sebelumnya oleh Admin/PIC. Silakan hubungi Admin melalui WhatsApp agar akun Anda ditautkan.'
+      );
+    }
+
+    const batch = writeBatch(db);
+    if (!exists) {
+      batch.set(custRef, {
+        id: phone,
+        name: cleanName,
+        phone,
+        email: emailLower,
+        linkedUid: buyer.uid,
+        assignedSalesId: null,
+        assignedSalesName: null,
+        balanceIdr: 0,
+        totalOrders: 0,
+        totalVolumeIdr: 0,
+        firstOrderId: null,
+        autoRegistered: false,
+        notes: 'Aktivasi mandiri oleh pembeli.',
+        active: true,
+        createdBy: buyer.uid,
+        lastOrderAt: null,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.update(custRef, {
+        linkedUid: buyer.uid,
+        email: emailLower,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    batch.update(userRef, {
+      customerId: phone,
+      phone,
+      name: cleanName,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    await writeAudit(
+      buyer,
+      'customer',
+      'Aktivasi Profil Pembeli Mandiri',
+      `${cleanName} (${emailLower}) mengaktifkan profil WhatsApp ${phone}.`,
+      phone
+    );
+    return phone;
+  } catch (error) {
+    const raw = error instanceof Error ? error.message : String(error);
+    if (raw.includes('sudah') || raw.includes('Hubungi Admin')) throw error;
+    handleFirestoreError(error, OperationType.WRITE, `customers/${phone}`);
+  }
+}
+
+export interface BuyerCreateOrderInput {
+  nominal: number;
+  currency: CurrencyCode;
+  tujuan: string;
+  reservasi?: string;
+  ongkir?: string;
+  keterangan?: string;
+  isTermDeposit?: boolean;
+  termDepositAmountIdr?: number;
+  termDepositDueDate?: string;
+  termDepositNote?: string;
+}
+
+/**
+ * Allows a verified, linked buyer to place a new exchange order directly.
+ * Uses the live system exchange rate (`defaultKurs`) and routes the order to the
+ * customer's assigned PIC / Agen or `'unassigned'` so any PIC / Agen can claim and prepare it.
+ */
+export async function createOrderByBuyer(
+  buyer: UserProfile,
+  customer: CustomerRecord,
+  input: BuyerCreateOrderInput,
+  defaultKurs: number
+): Promise<string> {
+  if (!buyer.customerId || customer.linkedUid !== buyer.uid) {
+    throw new Error('Akun pembeli Anda belum aktif. Lengkapi nomor WhatsApp terlebih dahulu.');
+  }
+  const nominal = Number(input.nominal);
+  const kurs = Number(defaultKurs || 4865);
+  const tujuan = clip(input.tujuan, LIMITS.TUJUAN_MAX);
+
+  if (!Number.isFinite(nominal) || nominal <= 0 || nominal > LIMITS.MAX_AMOUNT_IDR) {
+    throw new Error('Nominal pesanan harus lebih dari 0.');
+  }
+  if (!Number.isFinite(kurs) || kurs < LIMITS.MIN_KURS || kurs > LIMITS.MAX_KURS) {
+    throw new Error('Kurs sistem belum valid. Hubungi Admin.');
+  }
+  if (!tujuan) {
+    throw new Error('Tempat / alamat pengantaran wajib diisi.');
+  }
+
+  const { idr: equivalentIdr, sar: equivalentSar } = computeEquivalent(nominal, input.currency, kurs);
+  if (equivalentIdr <= 0 || equivalentSar <= 0) {
+    throw new Error('Kalkulasi nilai tukar tidak valid.');
+  }
+
+  const orderId = makeId('ORD');
+  const assignedSalesId = customer.assignedSalesId || 'unassigned';
+  const assignedSalesName = customer.assignedSalesName || 'Menunggu PIC / Agen';
+
+  const isTerm = Boolean(input.isTermDeposit);
+  const dpAmount = isTerm ? Math.max(0, Math.round(Number(input.termDepositAmountIdr || 0))) : 0;
+
+  try {
+    await setDoc(doc(db, 'orders', orderId), {
+      id: orderId,
+      date: todayStr(),
+      customerId: customer.id,
+      customerName: customer.name,
+      buyerUid: buyer.uid,
+      buyerPhone: customer.phone,
+      nominal,
+      currency: input.currency,
+      kurs,
+      equivalentIdr,
+      equivalentSar,
+      tujuan,
+      reservasi: clip(input.reservasi, LIMITS.RESERVASI_MAX),
+      ongkir: clip(input.ongkir, LIMITS.ONGKIR_MAX),
+      statusTransfer: isTerm ? 'dp' : 'belum',
+      paymentStatus: 'unpaid',
+      paidFromBalanceIdr: 0,
+      salesId: assignedSalesId,
+      salesName: assignedSalesName,
+      salesPhone: '',
+      senderId: null,
+      senderName: null,
+      senderPhone: '',
+      keterangan: clip(input.keterangan, LIMITS.KETERANGAN_MAX),
+      status: 'pending',
+      hasSenderProof: false,
+      senderProofId: null,
+      senderProofAt: null,
+      createdBy: buyer.uid,
+      createdByRole: 'pembeli',
+      isTermDeposit: isTerm,
+      termDepositAmountIdr: dpAmount,
+      termDepositDueDate: isTerm && input.termDepositDueDate ? clip(input.termDepositDueDate, 20) : null,
+      termDepositNote: isTerm && input.termDepositNote ? clip(input.termDepositNote, 300) : null,
+      termDepositStatus: isTerm ? 'active' : 'none',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await writeAudit(
+      buyer,
+      'order',
+      'Pesanan Baru oleh Pembeli',
+      `${orderId} · ${customer.name} · ${nominal.toLocaleString('id-ID')} ${input.currency}${isTerm ? ' (Ajuan Deposit Berjangka)' : ''}`,
+      orderId
+    );
+    return orderId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `orders/${orderId}`);
   }
 }
 

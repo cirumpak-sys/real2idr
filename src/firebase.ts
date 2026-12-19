@@ -92,6 +92,9 @@ export function extractFriendlyError(err: unknown): string {
   if (raw.toLowerCase().includes('unauthorized-domain')) {
     return 'Domain aplikasi belum diizinkan pada pengaturan autentikasi.';
   }
+  if (raw.toLowerCase().includes('db_timeout') || raw.toLowerCase().includes('auth/internal-error')) {
+    return 'Sesi browser sedang sibuk (DB_TIMEOUT). Tutup tab Hamra Exchange lain yang terbuka, muat ulang halaman, lalu coba masuk kembali.';
+  }
   if (raw.toLowerCase().includes('quota exceeded')) {
     return 'Kuota harian database tercapai.';
   }

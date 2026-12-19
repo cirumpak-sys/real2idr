@@ -193,19 +193,16 @@ export function buildBuyerReply(o: OrderRecord): string {
 }
 
 export function buildSenderMessage(o: OrderRecord): string {
-  const eqText = o.currency === 'SAR' ? fmtIDR(o.equivalentIdr) : fmtSAR(o.equivalentSar);
   return [
     'TUGAS PENGIRIMAN',
     `No. Order: ${o.id}`,
     `TGL: ${o.date}`,
     `Penerima: ${o.customerName}`,
-    `Nominal: ${fmtNum(o.nominal)} ${o.currency} (≈ ${eqText})`,
-    `Tujuan: ${o.tujuan || '-'}`,
-    `Reservasi: ${o.reservasi || '-'}`,
-    `Ongkir: ${o.ongkir || '-'}`,
-    `Status Transfer: ${o.statusTransfer}`,
-    `PIC / Agen: ${o.salesName}`,
-    `Keterangan: ${o.keterangan || '-'}`,
+    `Jumlah Pesanan: ${fmtNum(o.nominal)} ${o.currency}`,
+    `Tempat Pengantaran: ${o.tujuan || '-'}`,
+    ...(o.reservasi ? [`Reservasi: ${o.reservasi}`] : []),
+    ...(o.ongkir ? [`Ongkir: ${o.ongkir}`] : []),
+    ...(o.keterangan ? [`Catatan: ${o.keterangan}`] : []),
     '-------------',
     'Mohon unggah bukti penyerahan di aplikasi setelah pengiriman selesai.',
   ].join('\n');

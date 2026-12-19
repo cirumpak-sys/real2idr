@@ -61,6 +61,10 @@ service cloud.firestore {
       return isVerifiedUser() && isUserActive() && userDoc().data.role == 'pengirim';
     }
 
+    function isPembeli() {
+      return isVerifiedUser() && isUserActive() && userDoc().data.role == 'pembeli';
+    }
+
     function isStaff() {
       return isAdmin() || isSales() || isPengirim();
     }
@@ -232,7 +236,9 @@ service cloud.firestore {
           'statusTransfer', 'paymentStatus', 'paidFromBalanceIdr', 'salesId', 'salesName',
           'salesPhone', 'senderId', 'senderName', 'senderPhone', 'keterangan', 'status',
           'hasSenderProof', 'senderProofId', 'senderProofAt',
-          'createdBy', 'createdByRole', 'createdAt', 'updatedAt'
+          'createdBy', 'createdByRole',
+          'isTermDeposit', 'termDepositAmountIdr', 'termDepositDueDate', 'termDepositNote', 'termDepositStatus',
+          'createdAt', 'updatedAt'
         ]) &&
         data.id == orderId &&
         data.date is string && data.date.size() >= 3 && data.date.size() <= 40 &&
@@ -268,7 +274,12 @@ service cloud.firestore {
         (!('senderProofId' in data) || data.senderProofId == null || isValidId(data.senderProofId)) &&
         (!('senderProofAt' in data) || data.senderProofAt == null || data.senderProofAt is timestamp) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
-        data.createdByRole in ['admin', 'sales'] &&
+        data.createdByRole in ['admin', 'sales', 'pembeli'] &&
+        (!('isTermDeposit' in data) || data.isTermDeposit is bool) &&
+        (!('termDepositAmountIdr' in data) || (data.termDepositAmountIdr is number && data.termDepositAmountIdr >= 0 && data.termDepositAmountIdr <= 50000000000)) &&
+        (!('termDepositDueDate' in data) || data.termDepositDueDate == null || (data.termDepositDueDate is string && data.termDepositDueDate.size() <= 20)) &&
+        (!('termDepositNote' in data) || data.termDepositNote == null || (data.termDepositNote is string && data.termDepositNote.size() <= 300)) &&
+        (!('termDepositStatus' in data) || data.termDepositStatus in ['none', 'active', 'partial', 'settled']) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -398,11 +409,11 @@ service cloud.firestore {
             existing().role == 'pembeli' &&
             existing().active == true &&
             (!('customerId' in existing()) || existing().customerId == null) &&
-            hasActiveInvite(request.auth.token.email) &&
-            invitedRole(request.auth.token.email) == 'pembeli' &&
-            invitedCustomerId(request.auth.token.email) != null &&
-            incoming().customerId == invitedCustomerId(request.auth.token.email) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['customerId', 'phone', 'updatedAt']))
+            incoming().customerId is string &&
+            isValidPhone(incoming().customerId) &&
+            existsAfter(/databases/$(database)/documents/customers/$(incoming().customerId)) &&
+            getAfter(/databases/$(database)/documents/customers/$(incoming().customerId)).data.linkedUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['customerId', 'phone', 'name', 'updatedAt']))
         );
       allow delete: if false;
     }
@@ -483,13 +494,18 @@ service cloud.firestore {
     // Customers CRM (auto-registered on first purchase or manually added by Admin / PIC / Agen)
     match /customers/{customerId} {
       allow get: if isValidId(customerId) && isVerifiedUser() && (
+        resource == null ||
         isAdmin() ||
         isSales() ||
         existing().linkedUid == request.auth.uid ||
-        (hasActiveInvite(request.auth.token.email) &&
-          invitedRole(request.auth.token.email) == 'pembeli' &&
-          invitedCustomerId(request.auth.token.email) == customerId &&
-          (!('linkedUid' in existing()) || existing().linkedUid == null))
+        (isPembeli() &&
+          (!('linkedUid' in existing()) || existing().linkedUid == null) &&
+          (
+            ('email' in existing() && existing().email == request.auth.token.email.lower()) ||
+            (hasActiveInvite(request.auth.token.email) &&
+              invitedRole(request.auth.token.email) == 'pembeli' &&
+              invitedCustomerId(request.auth.token.email) == customerId)
+          ))
       );
       allow list: if isAdmin() || isSales() || (isVerifiedUser() && resource.data.linkedUid == request.auth.uid);
       allow create: if isValidId(customerId) && isVerifiedUser() && isValidCustomer(incoming(), customerId) &&
@@ -503,7 +519,15 @@ service cloud.firestore {
             incoming().assignedSalesId == request.auth.uid && (
               (incoming().autoRegistered == true && incoming().totalOrders == 1) ||
               (incoming().autoRegistered == false && incoming().totalOrders == 0 && incoming().totalVolumeIdr == 0)
-            ))
+            )) ||
+          (isPembeli() &&
+            incoming().createdBy == request.auth.uid &&
+            incoming().linkedUid == request.auth.uid &&
+            incoming().balanceIdr == 0 &&
+            incoming().totalOrders == 0 &&
+            incoming().totalVolumeIdr == 0 &&
+            incoming().autoRegistered == false &&
+            incoming().active == true)
         );
       allow update: if isValidId(customerId) && isVerifiedUser() && isValidCustomer(incoming(), customerId) &&
         incoming().updatedAt == request.time &&
@@ -520,12 +544,16 @@ service cloud.firestore {
           (isSales() &&
             incoming().balanceIdr == existing().balanceIdr &&
             incoming().diff(existing()).affectedKeys().hasOnly(['email', 'notes', 'updatedAt'])) ||
-          (hasActiveInvite(request.auth.token.email) &&
-            invitedRole(request.auth.token.email) == 'pembeli' &&
-            invitedCustomerId(request.auth.token.email) == customerId &&
+          (isPembeli() &&
             (!('linkedUid' in existing()) || existing().linkedUid == null) &&
             incoming().linkedUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['linkedUid', 'updatedAt']))
+            (
+              ('email' in existing() && existing().email == request.auth.token.email.lower()) ||
+              (hasActiveInvite(request.auth.token.email) &&
+                invitedRole(request.auth.token.email) == 'pembeli' &&
+                invitedCustomerId(request.auth.token.email) == customerId)
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['linkedUid', 'email', 'updatedAt']))
         );
       allow delete: if false;
     }
@@ -569,12 +597,14 @@ service cloud.firestore {
       allow get: if isValidId(orderId) && isVerifiedUser() && (
         isAdmin() ||
         existing().salesId == request.auth.uid ||
+        (isSales() && existing().salesId == 'unassigned') ||
         existing().senderId == request.auth.uid ||
         existing().buyerUid == request.auth.uid
       );
       allow list: if isAdmin() ||
         (isVerifiedUser() && (
           resource.data.salesId == request.auth.uid ||
+          (isSales() && resource.data.salesId == 'unassigned') ||
           resource.data.senderId == request.auth.uid ||
           resource.data.buyerUid == request.auth.uid
         ));
@@ -587,12 +617,30 @@ service cloud.firestore {
           (isSales() &&
             incoming().createdByRole == 'sales' &&
             incoming().salesId == request.auth.uid &&
+            incoming().status in ['pending', 'processing'] &&
+            (incoming().status == 'pending' || (incoming().senderId is string && incoming().senderId.size() > 0)) &&
+            incoming().paymentStatus == 'unpaid' &&
+            incoming().paidFromBalanceIdr == 0 &&
+            incoming().hasSenderProof == false &&
+            (!('senderProofId' in incoming()) || incoming().senderProofId == null)) ||
+          (isPembeli() &&
+            incoming().createdByRole == 'pembeli' &&
+            incoming().buyerUid == request.auth.uid &&
+            exists(/databases/$(database)/documents/customers/$(incoming().customerId)) &&
+            get(/databases/$(database)/documents/customers/$(incoming().customerId)).data.linkedUid == request.auth.uid &&
             incoming().status == 'pending' &&
             incoming().paymentStatus == 'unpaid' &&
             incoming().paidFromBalanceIdr == 0 &&
             incoming().hasSenderProof == false &&
             (!('senderId' in incoming()) || incoming().senderId == null) &&
-            (!('senderProofId' in incoming()) || incoming().senderProofId == null))
+            (!('senderProofId' in incoming()) || incoming().senderProofId == null) &&
+            (
+              incoming().salesId == 'unassigned' ||
+              (
+                'assignedSalesId' in get(/databases/$(database)/documents/customers/$(incoming().customerId)).data &&
+                incoming().salesId == get(/databases/$(database)/documents/customers/$(incoming().customerId)).data.assignedSalesId
+              )
+            ))
         );
       allow update: if isValidId(orderId) && isVerifiedUser() && isValidOrder(incoming(), orderId) &&
         incoming().updatedAt == request.time &&
@@ -615,9 +663,18 @@ service cloud.firestore {
             existsAfter(/databases/$(database)/documents/proofs/$(incoming().senderProofId)) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'hasSenderProof', 'senderProofId', 'senderProofAt', 'updatedAt'])) ||
           (isSales() &&
-            existing().salesId == request.auth.uid &&
-            existing().status == 'pending' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['keterangan', 'tujuan', 'reservasi', 'ongkir', 'updatedAt']))
+            (existing().salesId == request.auth.uid || existing().salesId == 'unassigned') &&
+            existing().status in ['pending', 'processing'] &&
+            incoming().salesId == request.auth.uid &&
+            incoming().status in ['pending', 'processing'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'salesId', 'salesName', 'salesPhone',
+              'senderId', 'senderName', 'senderPhone',
+              'status', 'statusTransfer',
+              'keterangan', 'tujuan', 'reservasi', 'ongkir',
+              'isTermDeposit', 'termDepositAmountIdr', 'termDepositDueDate', 'termDepositNote', 'termDepositStatus',
+              'updatedAt'
+            ]))
         );
       allow delete: if false;
     }

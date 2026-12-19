@@ -165,7 +165,12 @@
         "senderProofId": { "type": "string", "maxLength": 64 },
         "senderProofAt": { "type": "string", "format": "date-time" },
         "createdBy": { "type": "string", "maxLength": 128 },
-        "createdByRole": { "type": "string", "enum": ["admin", "sales"] },
+        "createdByRole": { "type": "string", "enum": ["admin", "sales", "pembeli"] },
+        "isTermDeposit": { "type": "boolean" },
+        "termDepositAmountIdr": { "type": "number", "minimum": 0, "maximum": 50000000000 },
+        "termDepositDueDate": { "type": "string", "maxLength": 20 },
+        "termDepositNote": { "type": "string", "maxLength": 300 },
+        "termDepositStatus": { "type": "string", "enum": ["none", "active", "partial", "settled"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

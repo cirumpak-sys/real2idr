@@ -210,31 +210,59 @@ export async function exportOrderPdf(
   const { doc, startY } = await createBrandedDoc(title, subtitle, businessName, 'portrait');
 
   const eqText = order.currency === 'SAR' ? fmtIDR(order.equivalentIdr) : fmtSAR(order.equivalentSar);
-  let y = drawSummaryBoxes(doc, startY, [
-    { label: 'Nominal Pesanan', value: `${fmtNum(order.nominal)} ${order.currency}` },
-    { label: 'Nilai Konversi', value: eqText, accent: EMERALD },
-    { label: 'Kurs Aktif (IDR/SAR)', value: fmtIDR(order.kurs) },
-  ]);
+  let y = isDelivery
+    ? drawSummaryBoxes(doc, startY, [
+        { label: 'Jumlah Pesanan', value: `${fmtNum(order.nominal)} ${order.currency}` },
+        { label: 'Tempat Pengantaran', value: order.tujuan || '-', accent: SLATE_900 },
+        { label: 'Status', value: STATUS_META[order.status].label, accent: EMERALD },
+      ])
+    : drawSummaryBoxes(doc, startY, [
+        { label: 'Nominal Pesanan', value: `${fmtNum(order.nominal)} ${order.currency}` },
+        { label: 'Nilai Konversi', value: eqText, accent: EMERALD },
+        { label: 'Kurs Aktif (IDR/SAR)', value: fmtIDR(order.kurs) },
+      ]);
 
-  const rows: [string, string][] = [
-    ['No. Order', order.id],
-    ['Tanggal Order', order.date],
-    ['Status Pesanan', STATUS_META[order.status].label],
-    ['Nama Pembeli / Penerima', order.customerName],
-    ['No. WhatsApp Pembeli', order.buyerPhone],
-    ['Nominal & Mata Uang', `${fmtNum(order.nominal)} ${order.currency}`],
-    ['Estimasi Konversi', eqText],
-    ['Kurs', `Rp ${fmtNum(order.kurs)} / 1 SAR`],
-    ['Status Transfer', order.statusTransfer.toUpperCase()],
-    ['Status Pembayaran', paymentStatusText(order.paymentStatus)],
-    ['Tujuan Pengiriman', order.tujuan || '-'],
-    ['Reservasi', order.reservasi || '-'],
-    ['Ongkir', order.ongkir || '-'],
-    ['PIC / Agen Penanggung Jawab', `${order.salesName}${order.salesPhone ? ` (${order.salesPhone})` : ''}`],
-    ['Pengirim / Kurir', order.senderName ? `${order.senderName}${order.senderPhone ? ` (${order.senderPhone})` : ''}` : 'Belum ditugaskan'],
-    ['Bukti Penyerahan', order.hasSenderProof ? 'Sudah diunggah di sistem' : 'Belum diunggah'],
-    ['Keterangan Tambahan', order.keterangan || '-'],
-  ];
+  const rows: [string, string][] = isDelivery
+    ? [
+        ['No. Order', order.id],
+        ['Tanggal Order', order.date],
+        ['Status Pengiriman', STATUS_META[order.status].label],
+        ['Nama Penerima', order.customerName],
+        ['Jumlah Pesanan', `${fmtNum(order.nominal)} ${order.currency}`],
+        ['Tempat Pengantaran', order.tujuan || '-'],
+        ['Reservasi', order.reservasi || '-'],
+        ['Ongkir', order.ongkir || '-'],
+        ['Pengirim / Kurir', order.senderName || 'Belum ditugaskan'],
+        ['Bukti Penyerahan', order.hasSenderProof ? 'Sudah diunggah di sistem' : 'Belum diunggah'],
+        ['Catatan Pengiriman', order.keterangan || '-'],
+      ]
+    : [
+        ['No. Order', order.id],
+        ['Tanggal Order', order.date],
+        ['Status Pesanan', STATUS_META[order.status].label],
+        ['Nama Pembeli / Penerima', order.customerName],
+        ['No. WhatsApp Pembeli', order.buyerPhone],
+        ['Nominal & Mata Uang', `${fmtNum(order.nominal)} ${order.currency}`],
+        ['Estimasi Konversi', eqText],
+        ['Kurs', `Rp ${fmtNum(order.kurs)} / 1 SAR`],
+        ['Status Transfer', order.statusTransfer.toUpperCase()],
+        ['Status Pembayaran', paymentStatusText(order.paymentStatus)],
+        ...(order.isTermDeposit
+          ? [
+              [
+                'Deposit Berjangka',
+                `Aktif · DP ${fmtIDR(order.termDepositAmountIdr || 0)}${order.termDepositDueDate ? ` · Jatuh tempo ${order.termDepositDueDate}` : ''}${order.termDepositNote ? ` · ${order.termDepositNote}` : ''}`,
+              ] as [string, string],
+            ]
+          : []),
+        ['Tujuan Pengiriman', order.tujuan || '-'],
+        ['Reservasi', order.reservasi || '-'],
+        ['Ongkir', order.ongkir || '-'],
+        ['PIC / Agen Penanggung Jawab', `${order.salesName}${order.salesPhone ? ` (${order.salesPhone})` : ''}`],
+        ['Pengirim / Kurir', order.senderName ? `${order.senderName}${order.senderPhone ? ` (${order.senderPhone})` : ''}` : 'Belum ditugaskan'],
+        ['Bukti Penyerahan', order.hasSenderProof ? 'Sudah diunggah di sistem' : 'Belum diunggah'],
+        ['Keterangan Tambahan', order.keterangan || '-'],
+      ];
 
   autoTable(doc, {
     startY: y,

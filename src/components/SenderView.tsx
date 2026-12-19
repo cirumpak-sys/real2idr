@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Camera, CheckCircle2, FileDown, Loader2, MessageCircle } from 'lucide-react';
-import type { GlobalSettings, OrderRecord, UserProfile } from '../types';
+import type { OrderRecord, UserProfile } from '../types';
 import { compressImageSecure, supportWaLink } from '../lib/format';
 import { exportSenderReportPdf } from '../lib/pdf';
 import { submitDeliveryProof } from '../lib/services';
@@ -8,17 +8,15 @@ import { extractFriendlyError } from '../firebase';
 import { useToast } from './ToastProvider';
 import { OrderCard } from './OrderCard';
 import { Modal, ProofViewerModal } from './Modal';
-import { CashSarBanner } from './CashSarBanner';
 
 interface SenderViewProps {
   user: UserProfile;
   orders: OrderRecord[];
-  settings?: GlobalSettings | null;
   businessName?: string;
   supportPhone?: string;
 }
 
-export function SenderView({ user, orders, settings = null, businessName, supportPhone }: SenderViewProps) {
+export function SenderView({ user, orders, businessName, supportPhone }: SenderViewProps) {
   const { notify } = useToast();
   const [uploadOrder, setUploadOrder] = useState<OrderRecord | null>(null);
   const [proof, setProof] = useState<{ dataUrl: string; mimeType: 'image/jpeg' } | null>(null);
@@ -59,25 +57,24 @@ export function SenderView({ user, orders, settings = null, businessName, suppor
 
   return (
     <div className="space-y-6">
-      <CashSarBanner settings={settings} role="pengirim" compact />
       <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <p className="text-xs text-slate-500">Portal Pengirim / Kurir</p>
+          <p className="text-xs text-slate-500">Daftar Pengantaran</p>
           <h1 className="text-xl font-bold text-slate-900 mt-0.5">{user.name}</h1>
         </div>
-        <div className="flex flex-wrap items-center gap-6 text-sm font-mono tabular-nums">
+        <div className="flex flex-wrap items-center gap-5 text-sm font-mono tabular-nums">
           <div>
-            <div className="text-[11px] font-sans text-slate-500">Perlu Dikirim</div>
+            <div className="text-[11px] font-sans text-slate-500">Perlu Diantar</div>
             <div className="text-xl font-bold text-blue-700">{activeTasks.length}</div>
           </div>
           <div>
-            <div className="text-[11px] font-sans text-slate-500">Selesai / Terkirim</div>
+            <div className="text-[11px] font-sans text-slate-500">Sudah Diantar</div>
             <div className="text-xl font-bold text-emerald-700">{sentOrDone.length}</div>
           </div>
           <a
             href={supportWaLink(
               supportPhone,
-              `Halo Admin Hamra Exchange, saya ${user.name} (Pengirim / Kurir) ingin koordinasi tugas pengiriman.`
+              `Halo Admin Hamra Exchange, saya ${user.name} (Pengirim) ingin koordinasi pengantaran.`
             )}
             target="_blank"
             rel="noopener noreferrer"
@@ -99,16 +96,16 @@ export function SenderView({ user, orders, settings = null, businessName, suppor
             className="inline-flex items-center gap-1.5 px-3.5 py-2 font-sans text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
           >
             <FileDown className="w-3.5 h-3.5" />
-            Unduh Rekap PDF
+            Rekap PDF
           </button>
         </div>
       </div>
 
       <section className="space-y-3">
-        <h2 className="text-base font-semibold text-slate-900">Tugas Pengiriman Aktif ({activeTasks.length})</h2>
+        <h2 className="text-base font-semibold text-slate-900">Perlu Diantar ({activeTasks.length})</h2>
         {activeTasks.length === 0 ? (
           <div className="bg-white border border-dashed border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
-            Tidak ada tugas pengiriman aktif saat ini.
+            Tidak ada pesanan yang perlu diantar saat ini.
           </div>
         ) : (
           <div className="space-y-3">
@@ -130,7 +127,7 @@ export function SenderView({ user, orders, settings = null, businessName, suppor
       </section>
 
       <section className="space-y-3">
-        <h2 className="text-base font-semibold text-slate-900">Riwayat Terkirim &amp; Selesai ({sentOrDone.length})</h2>
+        <h2 className="text-base font-semibold text-slate-900">Sudah Diantar ({sentOrDone.length})</h2>
         {sentOrDone.length === 0 ? (
           <div className="bg-white border border-dashed border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-500">
             Belum ada pengiriman selesai.

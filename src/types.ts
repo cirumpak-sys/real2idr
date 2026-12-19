@@ -10,6 +10,7 @@ export type TxDirection = 'credit' | 'debit';
 export type TxMethod = 'transfer' | 'ewallet' | 'cash' | 'saldo' | 'system';
 export type TxStatus = 'pending' | 'approved' | 'rejected';
 export type AuditCategory = 'auth' | 'order' | 'payment' | 'customer' | 'bank' | 'user' | 'settings';
+export type TermDepositStatus = 'none' | 'active' | 'partial' | 'settled';
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'cirumpak@gmail.com';
 
@@ -68,6 +69,13 @@ export const ROLE_LABEL: Record<UserRole, string> = {
   sales: 'PIC / Agen',
   pembeli: 'Pembeli',
   pengirim: 'Pengirim',
+};
+
+export const TERM_DEPOSIT_STATUS_META: Record<TermDepositStatus, { label: string; badgeClass: string }> = {
+  none: { label: 'Nonaktif', badgeClass: 'bg-slate-100 text-slate-600 border-slate-200' },
+  active: { label: 'Aktif / Kesepakatan', badgeClass: 'bg-blue-50 text-blue-800 border-blue-200' },
+  partial: { label: 'Cicilan / Sebagian', badgeClass: 'bg-amber-50 text-amber-800 border-amber-200' },
+  settled: { label: 'Lunas', badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
 };
 
 export const TRANSFER_STATUS_LIST: TransferStatus[] = ['mix', 'lunas', 'dp', 'belum', 'cicilan'];
@@ -193,7 +201,12 @@ export interface OrderRecord {
   senderProofId?: string | null;
   senderProofAt?: Timestamp | null;
   createdBy: string;
-  createdByRole: 'admin' | 'sales';
+  createdByRole: 'admin' | 'sales' | 'pembeli';
+  isTermDeposit?: boolean;
+  termDepositAmountIdr?: number;
+  termDepositDueDate?: string | null;
+  termDepositNote?: string | null;
+  termDepositStatus?: TermDepositStatus;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }

@@ -234,7 +234,7 @@ function AppShell() {
     } else if (role === 'sales') {
       cleanups.push(
         onSnapshot(
-          query(collection(db, 'orders'), where('salesId', '==', uid), limit(150)),
+          query(collection(db, 'orders'), where('salesId', 'in', [uid, 'unassigned']), limit(150)),
           (snap) => setOrders(sortByCreatedDesc(snap.docs.map((d) => d.data() as OrderRecord))),
           onSnapError('orders')
         ),
@@ -242,6 +242,11 @@ function AppShell() {
           query(collection(db, 'customers'), limit(250)),
           (snap) => setCustomers(sortByCreatedDesc(snap.docs.map((d) => d.data() as CustomerRecord))),
           onSnapError('customers')
+        ),
+        onSnapshot(
+          query(collection(db, 'staffDirectory'), limit(100)),
+          (snap) => setStaffList(snap.docs.map((d) => d.data() as StaffDirectoryEntry)),
+          onSnapError('staffDirectory')
         ),
         onSnapshot(
           query(
@@ -417,6 +422,7 @@ function AppShell() {
             user={profile}
             orders={orders}
             customers={customers}
+            staffList={staffList}
             buyerInvites={staffInvites}
             settings={settings}
           />
@@ -440,7 +446,6 @@ function AppShell() {
           <SenderView
             user={profile}
             orders={orders}
-            settings={settings}
             businessName={settings?.businessName}
             supportPhone={settings?.supportPhone}
           />

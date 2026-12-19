@@ -56,7 +56,9 @@ import {
   submitBalanceAdjustment,
   transitionOrderStatus,
   updateCashSarAndRate,
+  updateOrderTermDeposit,
   updateUserRoleAndProfile,
+  type TermDepositInput,
 } from '../lib/services';
 import { extractFriendlyError } from '../firebase';
 import { useToast } from './ToastProvider';
@@ -344,6 +346,20 @@ export function AdminDashboard({
     try {
       await assignOrderSender(user, order, sender);
       notify(`Order ${order.id} ditugaskan ke ${sender.name}.`, 'success');
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    }
+  };
+
+  const handleUpdateTermDeposit = async (order: OrderRecord, input: TermDepositInput) => {
+    try {
+      await updateOrderTermDeposit(user, order, input);
+      notify(
+        input.isTermDeposit
+          ? `Deposit Berjangka pesanan ${order.id} disimpan.`
+          : `Deposit Berjangka pesanan ${order.id} dinonaktifkan.`,
+        'success'
+      );
     } catch (err) {
       notify(extractFriendlyError(err), 'error');
     }
@@ -1032,6 +1048,7 @@ export function AdminDashboard({
                         supportPhone={settings?.supportPhone}
                         onChangeStatus={handleStatusChange}
                         onAssignSender={handleAssignSender}
+                        onUpdateTermDeposit={handleUpdateTermDeposit}
                         onViewProof={(ord) => setViewProofOrder(ord)}
                         onOpenAddStaff={openAddStaffModal}
                       />

@@ -1,19 +1,22 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
-  Camera,
+  AlertTriangle,
+  CalendarClock,
   CheckCircle2,
   Copy,
   FileDown,
   Loader2,
   MessageCircle,
   Plus,
+  ShoppingBag,
   Upload,
   Wallet,
 } from 'lucide-react';
 import {
   LIMITS,
   type BankAccount,
+  type CurrencyCode,
   type CustomerRecord,
   type GlobalSettings,
   type OrderRecord,
@@ -21,9 +24,20 @@ import {
   type TxMethod,
   type UserProfile,
 } from '../types';
-import { compressImageSecure, fmtIDR, makeId, supportWaLink } from '../lib/format';
+import {
+  compressImageSecure,
+  computeEquivalent,
+  fmtIDR,
+  fmtSAR,
+  makeId,
+  supportWaLink,
+} from '../lib/format';
 import { exportBuyerStatementPdf } from '../lib/pdf';
-import { submitDepositRequest, updateOwnContactPhone } from '../lib/services';
+import {
+  createOrderByBuyer,
+  selfLinkBuyerProfile,
+  submitDepositRequest,
+} from '../lib/services';
 import { extractFriendlyError } from '../firebase';
 import { useToast } from './ToastProvider';
 import { OrderCard } from './OrderCard';
@@ -55,7 +69,27 @@ export function BuyerView({
   onProfileUpdated,
 }: BuyerViewProps) {
   const { notify } = useToast();
-  const [showDeposit, setShowDeposit] = useState(false);
+  const [activePanel, setActivePanel] = useState<'none' | 'order' | 'deposit'>('none');
+
+  // Self-activation state (unlinked buyer)
+  const [phoneInput, setPhoneInput] = useState(user.phone || '');
+  const [nameInput, setNameInput] = useState(user.name || '');
+  const [activating, setActivating] = useState(false);
+
+  // Order form state (Pembeli)
+  const [orderNominal, setOrderNominal] = useState('');
+  const [orderCurrency, setOrderCurrency] = useState<CurrencyCode>('SAR');
+  const [orderTujuan, setOrderTujuan] = useState('');
+  const [orderReservasi, setOrderReservasi] = useState('');
+  const [orderOngkir, setOrderOngkir] = useState('');
+  const [orderKeterangan, setOrderKeterangan] = useState('');
+  const [orderTermDeposit, setOrderTermDeposit] = useState(false);
+  const [orderTermDp, setOrderTermDp] = useState('');
+  const [orderTermDue, setOrderTermDue] = useState('');
+  const [orderTermNote, setOrderTermNote] = useState('');
+  const [submittingOrder, setSubmittingOrder] = useState(false);
+
+  // Deposit form state
   const [selectedBankId, setSelectedBankId] = useState('');
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState<TxMethod>('transfer');
@@ -65,10 +99,6 @@ export function BuyerView({
   const [submittingDeposit, setSubmittingDeposit] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState(() => makeId('DEP'));
 
-  const [phoneInput, setPhoneInput] = useState(user.phone || '');
-  const [nameInput, setNameInput] = useState(user.name || '');
-  const [savingProfile, setSavingProfile] = useState(false);
-
   const [viewProofOrder, setViewProofOrder] = useState<OrderRecord | null>(null);
   const [viewProofTx, setViewProofTx] = useState<TransactionRecord | null>(null);
 
@@ -76,18 +106,68 @@ export function BuyerView({
   const selectedBank = activeBanks.find((b) => b.id === selectedBankId) || null;
   const pendingDeposits = transactions.filter((t) => t.type === 'deposit' && t.status === 'pending');
   const pendingTotal = pendingDeposits.reduce((s, t) => s + Number(t.amount || 0), 0);
+  const activeOrders = orders.filter((o) => o.status !== 'completed' && o.status !== 'cancelled');
+  const defaultKurs = Number(settings?.defaultKurs || 4865);
+  const cashSarBalance = Number(settings?.cashSarBalance ?? 0);
 
-  const handleSaveProfile = async (e: FormEvent) => {
+  const orderEq = useMemo(
+    () => computeEquivalent(Number(orderNominal), orderCurrency, defaultKurs),
+    [orderNominal, orderCurrency, defaultKurs]
+  );
+  const exceedsCashSar = orderEq.sar > 0 && orderEq.sar > cashSarBalance;
+
+  const handleSelfActivate = async (e: FormEvent) => {
     e.preventDefault();
-    setSavingProfile(true);
+    if (activating) return;
+    setActivating(true);
     try {
-      await updateOwnContactPhone(user, nameInput, phoneInput);
+      await selfLinkBuyerProfile(user, nameInput, phoneInput);
       onProfileUpdated(nameInput.trim(), phoneInput.trim());
-      notify('Data kontak tersimpan. Admin dapat memverifikasi dan menautkan akun Anda.', 'success');
+      notify('Akun pembeli aktif! Anda sekarang dapat memesan, mengajukan deposit, dan melacak pesanan.', 'success');
     } catch (err) {
       notify(extractFriendlyError(err), 'error');
     } finally {
-      setSavingProfile(false);
+      setActivating(false);
+    }
+  };
+
+  const handleCreateOrder = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!customer || submittingOrder) return;
+    setSubmittingOrder(true);
+    try {
+      const orderId = await createOrderByBuyer(
+        user,
+        customer,
+        {
+          nominal: Number(orderNominal),
+          currency: orderCurrency,
+          tujuan: orderTujuan,
+          reservasi: orderReservasi,
+          ongkir: orderOngkir,
+          keterangan: orderKeterangan,
+          isTermDeposit: orderTermDeposit,
+          termDepositAmountIdr: orderTermDeposit ? Number(orderTermDp || 0) : 0,
+          termDepositDueDate: orderTermDeposit ? orderTermDue : '',
+          termDepositNote: orderTermDeposit ? orderTermNote : '',
+        },
+        defaultKurs
+      );
+      notify(`Pesanan ${orderId} berhasil dibuat! Menunggu disiapkan oleh PIC / Agen.`, 'success');
+      setOrderNominal('');
+      setOrderTujuan('');
+      setOrderReservasi('');
+      setOrderOngkir('');
+      setOrderKeterangan('');
+      setOrderTermDeposit(false);
+      setOrderTermDp('');
+      setOrderTermDue('');
+      setOrderTermNote('');
+      setActivePanel('none');
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setSubmittingOrder(false);
     }
   };
 
@@ -134,7 +214,7 @@ export function BuyerView({
       setNote('');
       setProof(null);
       setSelectedBankId('');
-      setShowDeposit(false);
+      setActivePanel('none');
       setIdempotencyKey(makeId('DEP'));
     } catch (err) {
       notify(extractFriendlyError(err), 'error');
@@ -143,7 +223,7 @@ export function BuyerView({
     }
   };
 
-  // Unlinked Buyer Onboarding Banner
+  // Unlinked Buyer Self-Activation Screen
   if (!customer || !user.customerId) {
     return (
       <div className="max-w-3xl mx-auto space-y-6">
@@ -154,17 +234,17 @@ export function BuyerView({
               <AlertCircle className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-lg font-bold text-slate-900">Menunggu Verifikasi &amp; Penautan Akun</h1>
+              <h1 className="text-lg font-bold text-slate-900">Aktifkan Akun Pembeli</h1>
               <p className="text-sm text-slate-600 mt-1 leading-relaxed">
-                Demi keamanan saldo dan privasi transaksi Anda, setiap akun Google pembeli harus diverifikasi dan ditautkan oleh Admin ke nomor WhatsApp yang terdaftar pada pesanan Anda.
+                Konfirmasi nama lengkap dan nomor WhatsApp aktif Anda untuk langsung mulai memesan, membuat deposit, dan melacak pesanan.
               </p>
             </div>
           </div>
 
-          <form onSubmit={handleSaveProfile} className="space-y-4 pt-4 border-t border-slate-100">
+          <form onSubmit={handleSelfActivate} className="space-y-4 pt-4 border-t border-slate-100">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <label className="block space-y-1.5">
-                <span className="block text-xs font-medium text-slate-600">Nama Lengkap</span>
+                <span className="block text-xs font-medium text-slate-600">Nama Lengkap *</span>
                 <input
                   type="text"
                   value={nameInput}
@@ -175,7 +255,7 @@ export function BuyerView({
                 />
               </label>
               <label className="block space-y-1.5">
-                <span className="block text-xs font-medium text-slate-600">Nomor WhatsApp Terdaftar</span>
+                <span className="block text-xs font-medium text-slate-600">Nomor WhatsApp Aktif *</span>
                 <input
                   type="tel"
                   inputMode="tel"
@@ -194,11 +274,11 @@ export function BuyerView({
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="submit"
-                disabled={savingProfile}
+                disabled={activating}
                 className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors disabled:opacity-60"
               >
-                {savingProfile && <Loader2 className="w-4 h-4 animate-spin" />}
-                Simpan Data untuk Verifikasi Admin
+                {activating && <Loader2 className="w-4 h-4 animate-spin" />}
+                {activating ? 'Mengaktifkan...' : 'Aktifkan Akun Pembeli'}
               </button>
               <a
                 href={supportWaLink(
@@ -233,17 +313,36 @@ export function BuyerView({
           <div className="text-3xl sm:text-4xl font-bold font-mono tabular-nums mt-1.5 tracking-tight">
             {fmtIDR(customer.balanceIdr)}
           </div>
-          <div className="text-xs text-slate-400 mt-2">
-            {customer.name} · WA {customer.phone}
+          <div className="text-xs text-slate-400 mt-2 flex flex-wrap gap-x-2 gap-y-0.5">
+            <span>{customer.name} · WA {customer.phone}</span>
+            {activeOrders.length > 0 && (
+              <span className="text-blue-300 font-medium">· {activeOrders.length} pesanan aktif</span>
+            )}
             {pendingDeposits.length > 0 && (
-              <span className="text-amber-400 font-medium ml-2">
-                · {pendingDeposits.length} deposit menunggu verifikasi ({fmtIDR(pendingTotal)})
+              <span className="text-amber-400 font-medium">
+                · {pendingDeposits.length} deposit menunggu ({fmtIDR(pendingTotal)})
               </span>
             )}
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActivePanel((p) => (p === 'order' ? 'none' : 'order'))}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-blue-600 rounded-xl hover:bg-blue-700 transition-colors whitespace-nowrap"
+          >
+            <ShoppingBag className="w-4 h-4" />
+            {activePanel === 'order' ? 'Tutup Form Pesan' : 'Buat Pesanan'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActivePanel((p) => (p === 'deposit' ? 'none' : 'deposit'))}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-emerald-600 rounded-xl hover:bg-emerald-700 transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            {activePanel === 'deposit' ? 'Tutup Deposit' : 'Ajukan Deposit'}
+          </button>
           <button
             type="button"
             onClick={async () => {
@@ -254,10 +353,10 @@ export function BuyerView({
                 notify('Gagal membuat file PDF.', 'error');
               }
             }}
-            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-slate-800 border border-slate-700 rounded-xl hover:bg-slate-700 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-2 px-3.5 py-2.5 text-sm font-medium text-white bg-slate-800 border border-slate-700 rounded-xl hover:bg-slate-700 transition-colors whitespace-nowrap"
           >
             <FileDown className="w-4 h-4" />
-            Unduh PDF
+            PDF
           </button>
           <a
             href={supportWaLink(
@@ -266,24 +365,205 @@ export function BuyerView({
             )}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-emerald-300 bg-slate-800 border border-slate-700 rounded-xl hover:bg-slate-700 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-2 px-3.5 py-2.5 text-sm font-medium text-emerald-300 bg-slate-800 border border-slate-700 rounded-xl hover:bg-slate-700 transition-colors whitespace-nowrap"
           >
             <MessageCircle className="w-4 h-4" />
-            WhatsApp Admin
+            WhatsApp
           </a>
-          <button
-            type="button"
-            onClick={() => setShowDeposit((v) => !v)}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-emerald-600 rounded-xl hover:bg-emerald-700 transition-colors whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            {showDeposit ? 'Tutup Form Deposit' : 'Ajukan Deposit'}
-          </button>
         </div>
       </div>
 
+      {/* Buyer Order Form */}
+      {activePanel === 'order' && (
+        <form
+          onSubmit={handleCreateOrder}
+          className="bg-white border border-blue-200 rounded-2xl p-5 sm:p-6 space-y-4 animate-fade-in"
+        >
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">Buat Pesanan Baru</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Menggunakan rate aktif <strong>{fmtIDR(defaultKurs)} / 1 SAR</strong>. Pesanan akan langsung diteruskan ke PIC / Agen untuk disiapkan dan ditugaskan ke pengirim.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="space-y-1.5 min-w-0">
+              <label htmlFor="buyer-order-nominal" className="block text-xs font-medium text-slate-600">
+                Nominal &amp; Mata Uang *
+              </label>
+              <div className="grid grid-cols-[minmax(0,1fr)_5.75rem] gap-2">
+                <input
+                  id="buyer-order-nominal"
+                  type="number"
+                  inputMode="decimal"
+                  min="0.01"
+                  max={LIMITS.MAX_AMOUNT_IDR}
+                  step="any"
+                  value={orderNominal}
+                  onChange={(e) => setOrderNominal(e.target.value)}
+                  placeholder="Contoh: 1000"
+                  required
+                  className="h-10 px-3 rounded-lg bg-white border border-slate-300 text-base sm:text-sm font-mono tabular-nums w-full min-w-0 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                />
+                <select
+                  aria-label="Mata Uang"
+                  value={orderCurrency}
+                  onChange={(e) => setOrderCurrency(e.target.value as CurrencyCode)}
+                  className="h-10 px-2.5 rounded-lg bg-white border border-slate-300 text-base sm:text-sm font-semibold w-full focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                >
+                  <option value="SAR">SAR</option>
+                  <option value="IDR">IDR</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 min-w-0">
+              <div className="text-xs font-medium text-slate-600">Kurs Aktif (IDR / 1 SAR)</div>
+              <div className="h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center text-sm font-mono font-semibold text-slate-800 tabular-nums">
+                {fmtIDR(defaultKurs)}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 min-w-0">
+              <div className="text-xs font-medium text-slate-600">Estimasi Konversi</div>
+              <div className="h-10 px-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-sm font-mono tabular-nums min-w-0">
+                <span className="text-xs text-slate-500 whitespace-nowrap">
+                  {orderCurrency === 'SAR' ? 'Setara IDR' : 'Setara SAR'}
+                </span>
+                <span className="font-semibold text-slate-900 truncate">
+                  {orderEq.idr > 0 ? (orderCurrency === 'SAR' ? fmtIDR(orderEq.idr) : fmtSAR(orderEq.sar)) : '—'}
+                </span>
+              </div>
+            </div>
+
+            <label className="block space-y-1.5 sm:col-span-2 lg:col-span-2 min-w-0">
+              <span className="block text-xs font-medium text-slate-600">Tempat / Alamat Pengantaran *</span>
+              <input
+                type="text"
+                value={orderTujuan}
+                onChange={(e) => setOrderTujuan(e.target.value)}
+                placeholder="Contoh: Hotel Hilton Makkah, Kamar 402 / Kantor"
+                maxLength={LIMITS.TUJUAN_MAX}
+                required
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+              />
+            </label>
+
+            <label className="block space-y-1.5 min-w-0">
+              <span className="block text-xs font-medium text-slate-600">Reservasi (Opsional)</span>
+              <input
+                type="text"
+                value={orderReservasi}
+                onChange={(e) => setOrderReservasi(e.target.value)}
+                placeholder="Kode / nama penerima"
+                maxLength={LIMITS.RESERVASI_MAX}
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+              />
+            </label>
+
+            <label className="block space-y-1.5 sm:col-span-2 lg:col-span-3 min-w-0">
+              <span className="block text-xs font-medium text-slate-600">Catatan Tambahan (Opsional)</span>
+              <input
+                type="text"
+                value={orderKeterangan}
+                onChange={(e) => setOrderKeterangan(e.target.value)}
+                placeholder="Waktu pengantaran atau permintaan khusus..."
+                maxLength={LIMITS.KETERANGAN_MAX}
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+              />
+            </label>
+          </div>
+
+          {exceedsCashSar && (
+            <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                Nominal melebihi stok Cash SAR tersedia saat ini (<strong>{fmtSAR(cashSarBalance)}</strong>). Pesanan tetap dapat diajukan — PIC / Agen akan mengonfirmasi ketersediaan atau menawarkan sistem Deposit Berjangka.
+              </span>
+            </div>
+          )}
+
+          {/* Optional Term Deposit Request */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={orderTermDeposit}
+                onChange={(e) => setOrderTermDeposit(e.target.checked)}
+                className="w-4 h-4 mt-0.5 accent-blue-600 rounded"
+              />
+              <div className="min-w-0">
+                <div className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-900">
+                  <CalendarClock className="w-4 h-4 text-blue-700" />
+                  Ajukan Deposit Berjangka / Sesuai Kesepakatan
+                </div>
+                <div className="text-xs text-slate-500">
+                  Centang jika ingin menyepakati skema DP atau jadwal pelunasan dengan PIC / Agen.
+                </div>
+              </div>
+            </label>
+            {orderTermDeposit && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                <label className="block space-y-1 min-w-0">
+                  <span className="block text-xs font-medium text-slate-600">Rencana DP Awal (IDR)</span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min="0"
+                    max={LIMITS.MAX_AMOUNT_IDR}
+                    step="1"
+                    value={orderTermDp}
+                    onChange={(e) => setOrderTermDp(e.target.value)}
+                    placeholder="Contoh: 2000000"
+                    className="w-full h-10 px-3 rounded-lg bg-white border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  />
+                </label>
+                <label className="block space-y-1 min-w-0">
+                  <span className="block text-xs font-medium text-slate-600">Usulan Jatuh Tempo</span>
+                  <input
+                    type="date"
+                    value={orderTermDue}
+                    onChange={(e) => setOrderTermDue(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg bg-white border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  />
+                </label>
+                <label className="block space-y-1 min-w-0">
+                  <span className="block text-xs font-medium text-slate-600">Catatan Kesepakatan</span>
+                  <input
+                    type="text"
+                    value={orderTermNote}
+                    onChange={(e) => setOrderTermNote(e.target.value)}
+                    placeholder="Contoh: Pelunasan sebelum keberangkatan"
+                    maxLength={300}
+                    className="w-full h-10 px-3 rounded-lg bg-white border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="submit"
+              disabled={submittingOrder || !orderNominal || !orderTujuan.trim()}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-50"
+            >
+              {submittingOrder && <Loader2 className="w-4 h-4 animate-spin" />}
+              {submittingOrder ? 'Mengirim Pesanan...' : 'Kirim Pesanan'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActivePanel('none')}
+              className="px-4 py-2.5 text-sm font-medium text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50"
+            >
+              Batal
+            </button>
+          </div>
+        </form>
+      )}
+
       {/* Multi-Bank Deposit Form */}
-      {showDeposit && (
+      {activePanel === 'deposit' && (
         <form
           onSubmit={handleDepositSubmit}
           className="bg-white border border-emerald-200 rounded-2xl p-5 sm:p-6 space-y-5 animate-fade-in"
@@ -443,7 +723,7 @@ export function BuyerView({
             </button>
             <button
               type="button"
-              onClick={() => setShowDeposit(false)}
+              onClick={() => setActivePanel('none')}
               className="px-4 py-2.5 text-sm font-medium text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50"
             >
               Batal
@@ -452,12 +732,23 @@ export function BuyerView({
         </form>
       )}
 
-      {/* Orders */}
+      {/* Track Orders */}
       <section className="space-y-3">
-        <h2 className="text-base font-semibold text-slate-900">Pesanan Saya ({orders.length})</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-semibold text-slate-900">Lacak Pesanan Saya ({orders.length})</h2>
+          {orders.length === 0 && (
+            <button
+              type="button"
+              onClick={() => setActivePanel('order')}
+              className="text-xs font-semibold text-blue-700 hover:underline"
+            >
+              + Buat pesanan pertama
+            </button>
+          )}
+        </div>
         {orders.length === 0 ? (
           <div className="bg-white border border-dashed border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
-            Belum ada pesanan untuk akun Anda.
+            Belum ada pesanan. Klik <strong>Buat Pesanan</strong> di atas untuk memesan SAR/IDR.
           </div>
         ) : (
           <div className="space-y-3">
