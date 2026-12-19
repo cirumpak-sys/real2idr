@@ -10,6 +10,7 @@ import {
   MessageCircle,
   Plus,
   ShoppingBag,
+  Trash2,
   Upload,
   Wallet,
 } from 'lucide-react';
@@ -36,7 +37,7 @@ import { exportBuyerStatementPdf } from '../lib/pdf';
 import {
   createOrderByBuyer,
   selfLinkBuyerProfile,
-  submitDepositRequest,
+  submitMultiBankDepositRequest,
 } from '../lib/services';
 import { extractFriendlyError } from '../firebase';
 import { useToast } from './ToastProvider';
@@ -89,9 +90,11 @@ export function BuyerView({
   const [orderTermNote, setOrderTermNote] = useState('');
   const [submittingOrder, setSubmittingOrder] = useState(false);
 
-  // Deposit form state
-  const [selectedBankId, setSelectedBankId] = useState('');
-  const [amount, setAmount] = useState('');
+  // Multi-bank deposit form state
+  const [selectedBanks, setSelectedBanks] = useState<string[]>([]);
+  const [splitAmounts, setSplitAmounts] = useState<Record<string, string>>({});
+  const [splitProofs, setSplitProofs] = useState<Record<string, { dataUrl: string; mimeType: 'image/jpeg' }>>({});
+  const [uploadingBankId, setUploadingBankId] = useState<string | null>(null);
   const [method, setMethod] = useState<TxMethod>('transfer');
   const [note, setNote] = useState('');
   const [proof, setProof] = useState<{ dataUrl: string; mimeType: 'image/jpeg' } | null>(null);
@@ -103,7 +106,18 @@ export function BuyerView({
   const [viewProofTx, setViewProofTx] = useState<TransactionRecord | null>(null);
 
   const activeBanks = banks.filter((b) => b.active);
-  const selectedBank = activeBanks.find((b) => b.id === selectedBankId) || null;
+  const selectedBankList = activeBanks.filter((b) => selectedBanks.includes(b.id));
+  const depositTotal = selectedBankList.reduce((sum, b) => {
+    const val = Math.round(Number(splitAmounts[b.id] || 0));
+    return sum + (Number.isFinite(val) && val > 0 ? val : 0);
+  }, 0);
+  const allSplitsHaveAmount =
+    selectedBankList.length > 0 &&
+    selectedBankList.every((b) => {
+      const val = Math.round(Number(splitAmounts[b.id] || 0));
+      return Number.isFinite(val) && val > 0;
+    });
+  const hasAnyProof = Boolean(proof) || selectedBankList.some((b) => Boolean(splitProofs[b.id]));
   const pendingDeposits = transactions.filter((t) => t.type === 'deposit' && t.status === 'pending');
   const pendingTotal = pendingDeposits.reduce((s, t) => s + Number(t.amount || 0), 0);
   const activeOrders = orders.filter((o) => o.status !== 'completed' && o.status !== 'cancelled');
@@ -171,6 +185,19 @@ export function BuyerView({
     }
   };
 
+  const toggleBankSelection = (bankId: string) => {
+    setSelectedBanks((prev) => {
+      if (prev.includes(bankId)) {
+        return prev.filter((id) => id !== bankId);
+      }
+      if (prev.length >= 5) {
+        notify('Maksimal 5 rekening tujuan dalam satu permintaan deposit.', 'info');
+        return prev;
+      }
+      return [...prev, bankId];
+    });
+  };
+
   const handleFileChange = async (file: File | undefined) => {
     if (!file) return;
     setUploadingProof(true);
@@ -185,6 +212,20 @@ export function BuyerView({
     }
   };
 
+  const handleSplitFileChange = async (bankId: string, file: File | undefined) => {
+    if (!file) return;
+    setUploadingBankId(bankId);
+    try {
+      const compressed = await compressImageSecure(file);
+      setSplitProofs((prev) => ({ ...prev, [bankId]: compressed }));
+      notify('Bukti transfer untuk rekening ini siap dikirim.', 'success');
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setUploadingBankId(null);
+    }
+  };
+
   const handleCopyAccount = async (acc: string) => {
     try {
       await navigator.clipboard.writeText(acc);
@@ -196,24 +237,34 @@ export function BuyerView({
 
   const handleDepositSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!customer || !selectedBank || !proof || submittingDeposit) return;
+    if (!customer || selectedBankList.length === 0 || !allSplitsHaveAmount || !hasAnyProof || submittingDeposit) return;
     setSubmittingDeposit(true);
     try {
-      await submitDepositRequest(
+      const splitsPayload = selectedBankList.map((bank) => ({
+        bank,
+        amount: Math.round(Number(splitAmounts[bank.id] || 0)),
+        proof: splitProofs[bank.id] || null,
+      }));
+      await submitMultiBankDepositRequest(
         user,
         customer,
-        selectedBank,
-        Number(amount),
+        splitsPayload,
         method,
         note,
         proof,
         idempotencyKey
       );
-      notify(`Permintaan deposit dikirim ke ${selectedBank.bankName} · ${selectedBank.bankAccount}.`, 'success');
-      setAmount('');
+      notify(
+        selectedBankList.length > 1
+          ? `Permintaan deposit ${fmtIDR(depositTotal)} ke ${selectedBankList.length} rekening berhasil dikirim.`
+          : `Permintaan deposit ${fmtIDR(depositTotal)} dikirim ke ${selectedBankList[0].bankName} · ${selectedBankList[0].bankAccount}.`,
+        'success'
+      );
+      setSelectedBanks([]);
+      setSplitAmounts({});
+      setSplitProofs({});
       setNote('');
       setProof(null);
-      setSelectedBankId('');
       setActivePanel('none');
       setIdempotencyKey(makeId('DEP'));
     } catch (err) {
@@ -571,7 +622,7 @@ export function BuyerView({
           <div>
             <h2 className="text-base font-semibold text-slate-900">Ajukan Deposit Saldo</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Pilih rekening tujuan transfer, kirim dana sesuai nominal, lalu unggah bukti transfer untuk diverifikasi Admin.
+              Anda dapat memilih <strong>1 atau lebih rekening tujuan</strong> (maksimal 5 rekening) dalam satu pengajuan deposit, lalu unggah bukti transfer untuk diverifikasi Admin.
             </p>
           </div>
 
@@ -580,11 +631,21 @@ export function BuyerView({
               Admin belum mengaktifkan rekening bank tujuan. Silakan hubungi Admin terlebih dahulu.
             </div>
           ) : (
-            <div className="space-y-3">
-              <div className="text-xs font-medium text-slate-700">Pilih Rekening Tujuan Transfer *</div>
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-medium text-slate-700">
+                  Pilih Rekening Tujuan Transfer (bisa pilih lebih dari 1) *
+                </div>
+                {selectedBankList.length > 0 && (
+                  <span className="text-xs font-semibold text-emerald-700">
+                    {selectedBankList.length} rekening dipilih
+                  </span>
+                )}
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {activeBanks.map((b) => {
-                  const selected = selectedBankId === b.id;
+                  const selected = selectedBanks.includes(b.id);
                   return (
                     <label
                       key={b.id}
@@ -595,12 +656,10 @@ export function BuyerView({
                       }`}
                     >
                       <input
-                        type="radio"
-                        name="bankSelect"
-                        value={b.id}
+                        type="checkbox"
                         checked={selected}
-                        onChange={() => setSelectedBankId(b.id)}
-                        className="mt-1 accent-emerald-600"
+                        onChange={() => toggleBankSelection(b.id)}
+                        className="mt-1 w-4 h-4 accent-emerald-600 rounded"
                       />
                       <div className="min-w-0 flex-1">
                         <div className="font-semibold text-sm text-slate-900">{b.bankName}</div>
@@ -614,43 +673,126 @@ export function BuyerView({
                 })}
               </div>
 
-              {selectedBank && (
-                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <div className="space-y-0.5">
-                    <div className="text-slate-500">Transfer tepat ke rekening:</div>
-                    <div className="font-semibold text-slate-900">
-                      {selectedBank.bankName} — <span className="font-mono tabular-nums">{selectedBank.bankAccount}</span> (a.n {selectedBank.bankHolder})
-                    </div>
+              {selectedBankList.length > 0 && (
+                <div className="space-y-3">
+                  <div className="text-xs font-medium text-slate-700">
+                    Rincian Nominal per Rekening
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleCopyAccount(selectedBank.bankAccount)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-medium hover:bg-slate-50"
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                    Salin No. Rek
-                  </button>
+                  {selectedBankList.map((bank) => {
+                    const bankProof = splitProofs[bank.id] || null;
+                    const isUploadingThis = uploadingBankId === bank.id;
+                    return (
+                      <div
+                        key={bank.id}
+                        className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-slate-900">
+                              {bank.bankName} — <span className="font-mono tabular-nums text-blue-700">{bank.bankAccount}</span>
+                            </div>
+                            <div className="text-[11px] text-slate-500">a.n {bank.bankHolder}</div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleCopyAccount(bank.bankAccount)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-medium hover:bg-slate-50"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              Salin
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => toggleBankSelection(bank.id)}
+                              className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-rose-700 hover:border-rose-200"
+                              aria-label={`Hapus ${bank.bankName}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                          <label className="block space-y-1 min-w-0">
+                            <span className="block text-xs font-medium text-slate-600">
+                              Nominal ke {bank.bankName} (IDR) *
+                            </span>
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              min="1000"
+                              max={LIMITS.MAX_DEPOSIT_IDR}
+                              step="1"
+                              value={splitAmounts[bank.id] || ''}
+                              onChange={(e) =>
+                                setSplitAmounts((prev) => ({ ...prev, [bank.id]: e.target.value }))
+                              }
+                              placeholder="Contoh: 500000"
+                              required
+                              className="w-full h-10 px-3 rounded-lg bg-white border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+                            />
+                          </label>
+
+                          {selectedBankList.length > 1 && (
+                            <div className="space-y-1">
+                              <span className="block text-xs font-medium text-slate-600">
+                                Bukti Rekening Ini (Opsional)
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <label className="flex-1 h-10 px-3 rounded-lg border border-dashed border-slate-300 bg-white hover:border-emerald-500 cursor-pointer flex items-center justify-center gap-1.5 text-xs font-medium text-slate-700 transition-colors">
+                                  <input
+                                    type="file"
+                                    accept="image/jpeg,image/png,image/webp"
+                                    className="hidden"
+                                    onChange={(e) => handleSplitFileChange(bank.id, e.target.files?.[0])}
+                                  />
+                                  {isUploadingThis ? (
+                                    <>
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      Memproses...
+                                    </>
+                                  ) : bankProof ? (
+                                    <span className="inline-flex items-center gap-1.5 text-emerald-700">
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      Bukti siap · Ganti
+                                    </span>
+                                  ) : (
+                                    <>
+                                      <Upload className="w-3.5 h-3.5 text-slate-400" />
+                                      Unggah bukti bank ini
+                                    </>
+                                  )}
+                                </label>
+                                {bankProof && (
+                                  <img
+                                    src={bankProof.dataUrl}
+                                    alt={`Bukti ${bank.bankName}`}
+                                    className="h-10 w-10 rounded-lg border border-slate-200 object-cover shrink-0"
+                                  />
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-emerald-900">
+                      Total Deposit Gabungan ({selectedBankList.length} Rekening)
+                    </span>
+                    <span className="text-base font-bold font-mono tabular-nums text-emerald-800">
+                      {fmtIDR(depositTotal)}
+                    </span>
+                  </div>
                 </div>
               )}
             </div>
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <label className="block space-y-1.5 min-w-0">
-              <span className="block text-xs font-medium text-slate-600">Jumlah Deposit (IDR) *</span>
-              <input
-                type="number"
-                inputMode="numeric"
-                min="1000"
-                max={LIMITS.MAX_DEPOSIT_IDR}
-                step="1"
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                placeholder="500000"
-                required
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
-              />
-            </label>
             <label className="block space-y-1.5 min-w-0">
               <span className="block text-xs font-medium text-slate-600">Metode Transfer</span>
               <select
@@ -663,13 +805,13 @@ export function BuyerView({
                 <option value="cash">Setor Tunai</option>
               </select>
             </label>
-            <label className="block space-y-1.5 sm:col-span-2 min-w-0">
+            <label className="block space-y-1.5 min-w-0">
               <span className="block text-xs font-medium text-slate-600">Catatan Pengirim</span>
               <input
                 type="text"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                placeholder="Contoh: Transfer dari rekening BCA a.n Budi"
+                placeholder="Contoh: Transfer dari rekening a.n Budi"
                 maxLength={LIMITS.NOTE_MAX}
                 className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
               />
@@ -677,7 +819,11 @@ export function BuyerView({
           </div>
 
           <div className="space-y-2">
-            <span className="text-xs font-medium text-slate-600 block">Bukti Transfer (JPG/PNG/WebP, maks 5 MB) *</span>
+            <span className="text-xs font-medium text-slate-600 block">
+              {selectedBankList.length > 1
+                ? 'Bukti Transfer Utama / Gabungan (JPG/PNG/WebP, opsional jika tiap rekening sudah diunggah)'
+                : 'Bukti Transfer (JPG/PNG/WebP, maks 5 MB) *'}
+            </span>
             <label className="flex flex-col items-center justify-center p-6 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 hover:border-emerald-500 cursor-pointer transition-colors text-center">
               <input
                 type="file"
@@ -715,11 +861,15 @@ export function BuyerView({
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="submit"
-              disabled={!selectedBank || !proof || !amount || submittingDeposit}
+              disabled={selectedBankList.length === 0 || !allSplitsHaveAmount || !hasAnyProof || submittingDeposit}
               className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition-colors disabled:opacity-50"
             >
               {submittingDeposit && <Loader2 className="w-4 h-4 animate-spin" />}
-              {submittingDeposit ? 'Mengirim...' : 'Kirim Permintaan Deposit'}
+              {submittingDeposit
+                ? 'Mengirim...'
+                : depositTotal > 0
+                  ? `Kirim Deposit (${fmtIDR(depositTotal)})`
+                  : 'Kirim Permintaan Deposit'}
             </button>
             <button
               type="button"
@@ -786,15 +936,21 @@ export function BuyerView({
         />
       )}
 
-      {viewProofTx?.proofId && (
-        <ProofViewerModal
-          proofId={viewProofTx.proofId}
-          title={`Bukti Transfer — ${viewProofTx.userName}`}
-          meta={`Jumlah: ${fmtIDR(viewProofTx.amount)}`}
-          bankSnapshot={viewProofTx.bankSnapshot}
-          onClose={() => setViewProofTx(null)}
-        />
-      )}
+      {viewProofTx && (() => {
+        const firstProofId =
+          viewProofTx.proofId || viewProofTx.bankSplits?.find((s) => Boolean(s.proofId))?.proofId || null;
+        if (!firstProofId) return null;
+        return (
+          <ProofViewerModal
+            proofId={firstProofId}
+            title={`Bukti Transfer — ${viewProofTx.userName}`}
+            meta={`Jumlah: ${fmtIDR(viewProofTx.amount)}`}
+            bankSnapshot={viewProofTx.bankSnapshot}
+            bankSplits={viewProofTx.bankSplits}
+            onClose={() => setViewProofTx(null)}
+          />
+        );
+      })()}
     </div>
   );
 }

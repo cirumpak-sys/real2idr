@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Loader2, X } from 'lucide-react';
 import { fetchProofImage } from '../lib/services';
-import { safeDataUrl } from '../lib/format';
-import type { BankSnapshot } from '../types';
+import { fmtIDR, safeDataUrl } from '../lib/format';
+import type { BankSnapshot, BankSplitEntry } from '../types';
 import { extractFriendlyError } from '../firebase';
 
 interface ModalProps {
@@ -56,19 +56,32 @@ interface ProofViewerModalProps {
   title: string;
   meta?: string;
   bankSnapshot?: BankSnapshot | null;
+  bankSplits?: BankSplitEntry[] | null;
   onClose: () => void;
 }
 
-export function ProofViewerModal({ proofId, title, meta, bankSnapshot, onClose }: ProofViewerModalProps) {
+export function ProofViewerModal({
+  proofId,
+  title,
+  meta,
+  bankSnapshot,
+  bankSplits,
+  onClose,
+}: ProofViewerModalProps) {
+  const [activeProofId, setActiveProofId] = useState(proofId);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [dataUrl, setDataUrl] = useState<string | null>(null);
 
   useEffect(() => {
+    setActiveProofId(proofId);
+  }, [proofId]);
+
+  useEffect(() => {
     let active = true;
     setLoading(true);
     setError(null);
-    fetchProofImage(proofId)
+    fetchProofImage(activeProofId)
       .then((res) => {
         if (!active) return;
         const clean = safeDataUrl(res?.dataUrl);
@@ -88,11 +101,55 @@ export function ProofViewerModal({ proofId, title, meta, bankSnapshot, onClose }
     return () => {
       active = false;
     };
-  }, [proofId]);
+  }, [activeProofId]);
+
+  const distinctProofIds = bankSplits
+    ? Array.from(new Set(bankSplits.map((s) => s.proofId).filter((id): id is string => Boolean(id))))
+    : [];
+  const showMultipleProofTabs = distinctProofIds.length > 1;
 
   return (
     <Modal title={title} subtitle={meta} onClose={onClose} maxWidthClass="max-w-xl">
-      {bankSnapshot && (
+      {bankSplits && bankSplits.length > 1 ? (
+        <div className="mb-4 p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-2.5">
+          <div className="font-semibold text-slate-800">
+            Rincian Transfer Multi-Rekening ({bankSplits.length} Bank)
+          </div>
+          <div className="divide-y divide-slate-200">
+            {bankSplits.map((sp) => {
+              const isSelectedProof = Boolean(sp.proofId) && activeProofId === sp.proofId;
+              return (
+                <div key={sp.bankId} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-900">
+                      {sp.bankName} — <span className="font-mono tabular-nums">{sp.bankAccount}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500">a.n {sp.bankHolder}</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-semibold text-emerald-700 tabular-nums">
+                      {fmtIDR(sp.amount)}
+                    </span>
+                    {showMultipleProofTabs && sp.proofId && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveProofId(sp.proofId!)}
+                        className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-colors ${
+                          isSelectedProof
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        {isSelectedProof ? 'Ditampilkan' : 'Lihat Bukti'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : bankSnapshot ? (
         <div className="mb-4 p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1.5">
           <div className="flex justify-between gap-4">
             <span className="text-slate-500">Bank Tujuan</span>
@@ -107,7 +164,7 @@ export function ProofViewerModal({ proofId, title, meta, bankSnapshot, onClose }
             <span className="font-medium text-slate-900">{bankSnapshot.bankHolder}</span>
           </div>
         </div>
-      )}
+      ) : null}
 
       {loading ? (
         <div className="py-16 flex flex-col items-center justify-center text-slate-500 gap-2">

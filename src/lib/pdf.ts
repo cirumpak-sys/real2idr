@@ -311,6 +311,30 @@ export async function exportOrderPdf(
   doc.save(`${prefix}_${safeFilename(order.id)}.pdf`);
 }
 
+function formatTxBankSummary(tx: TransactionRecord): string {
+  if (tx.bankSplits && tx.bankSplits.length > 1) {
+    return tx.bankSplits
+      .map((s) => `${s.bankName} - ${s.bankAccount} a.n ${s.bankHolder} (${fmtIDR(s.amount)})`)
+      .join('\n');
+  }
+  if (tx.bankSnapshot) {
+    return `${tx.bankSnapshot.bankName} - ${tx.bankSnapshot.bankAccount} (a.n ${tx.bankSnapshot.bankHolder})`;
+  }
+  return '-';
+}
+
+function formatTxBankInline(tx: TransactionRecord): string {
+  if (tx.bankSplits && tx.bankSplits.length > 1) {
+    return tx.bankSplits
+      .map((s) => `${s.bankName} ${s.bankAccount} (${fmtIDR(s.amount)})`)
+      .join(' + ');
+  }
+  if (tx.bankSnapshot) {
+    return `${tx.bankSnapshot.bankName} ${tx.bankSnapshot.bankAccount}`;
+  }
+  return '';
+}
+
 /**
  * 2. Single Transaction / Deposit Receipt PDF (Pembeli & Admin)
  */
@@ -348,10 +372,10 @@ export async function exportTransactionReceiptPdf(
     ['Status', TX_STATUS_META[tx.status].label],
     ['No. Order Terkait', tx.orderId || '-'],
     [
-      'Rekening Tujuan (Snapshot)',
-      tx.bankSnapshot
-        ? `${tx.bankSnapshot.bankName} - ${tx.bankSnapshot.bankAccount} (a.n ${tx.bankSnapshot.bankHolder})`
-        : '-',
+      tx.bankSplits && tx.bankSplits.length > 1
+        ? `Rekening Tujuan (${tx.bankSplits.length} Bank)`
+        : 'Rekening Tujuan (Snapshot)',
+      formatTxBankSummary(tx),
     ],
     ['Catatan', tx.note || '-'],
     ['Alasan Penolakan', tx.rejectReason || '-'],
@@ -440,14 +464,17 @@ export async function exportBuyerStatementPdf(
     startY: y + 3,
     head: [['ID', 'Waktu', 'Jenis', 'Keterangan / Rekening', 'Jumlah (IDR)', 'Status']],
     body: transactions.length
-      ? transactions.map((t) => [
-          t.id,
-          fmtDT(t.createdAt),
-          TX_TYPE_META[t.type].label,
-          t.bankSnapshot ? `${t.note || t.method} (${t.bankSnapshot.bankName} ${t.bankSnapshot.bankAccount})` : t.note || t.method,
-          `${t.direction === 'credit' ? '+' : '-'} ${fmtIDR(t.amount)}`,
-          TX_STATUS_META[t.status].label,
-        ])
+      ? transactions.map((t) => {
+          const bankTxt = formatTxBankInline(t);
+          return [
+            t.id,
+            fmtDT(t.createdAt),
+            TX_TYPE_META[t.type].label,
+            bankTxt ? `${t.note || t.method} (${bankTxt})` : t.note || t.method,
+            `${t.direction === 'credit' ? '+' : '-'} ${fmtIDR(t.amount)}`,
+            TX_STATUS_META[t.status].label,
+          ];
+        })
       : [['-', '-', '-', 'Belum ada catatan transaksi', '-', '-']],
     theme: 'striped',
     margin: { left: 14, right: 14 },
@@ -698,15 +725,18 @@ export async function exportTransactionsReportPdf(
     startY: y,
     head: [['ID', 'Waktu', 'Pembeli', 'Jenis', 'Rekening / Keterangan', 'Jumlah (IDR)', 'Status']],
     body: transactions.length
-      ? transactions.map((t) => [
-          t.id,
-          fmtDT(t.createdAt),
-          `${t.userName} (${t.customerId})`,
-          TX_TYPE_META[t.type].label,
-          t.bankSnapshot ? `${t.bankSnapshot.bankName} ${t.bankSnapshot.bankAccount} - ${t.note}` : t.note || t.method,
-          `${t.direction === 'credit' ? '+' : '-'} ${fmtIDR(t.amount)}`,
-          TX_STATUS_META[t.status].label,
-        ])
+      ? transactions.map((t) => {
+          const bankTxt = formatTxBankInline(t);
+          return [
+            t.id,
+            fmtDT(t.createdAt),
+            `${t.userName} (${t.customerId})`,
+            TX_TYPE_META[t.type].label,
+            bankTxt ? `${bankTxt} - ${t.note}` : t.note || t.method,
+            `${t.direction === 'credit' ? '+' : '-'} ${fmtIDR(t.amount)}`,
+            TX_STATUS_META[t.status].label,
+          ];
+        })
       : [['-', '-', 'Belum ada transaksi', '-', '-', '-', '-']],
     theme: 'striped',
     margin: { left: 14, right: 14 },

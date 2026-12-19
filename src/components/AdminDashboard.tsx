@@ -37,6 +37,7 @@ import {
   type StaffInviteRecord,
   type TransactionRecord,
   type TxDirection,
+  type TxMethod,
   type UserProfile,
   type UserRole,
 } from '../types';
@@ -53,6 +54,7 @@ import {
   saveBankAccount,
   saveGlobalSettings,
   seedInitialConfig,
+  submitAdminMultiBankDeposit,
   submitBalanceAdjustment,
   transitionOrderStatus,
   updateCashSarAndRate,
@@ -143,6 +145,17 @@ export function AdminDashboard({
   const [adjAmount, setAdjAmount] = useState('');
   const [adjNote, setAdjNote] = useState('');
   const [savingAdj, setSavingAdj] = useState(false);
+
+  // Multi-bank admin deposit / direct order payment panel
+  const [showMultiDep, setShowMultiDep] = useState(false);
+  const [mdCustId, setMdCustId] = useState('');
+  const [mdMode, setMdMode] = useState<'deposit' | 'order_payment'>('deposit');
+  const [mdOrderId, setMdOrderId] = useState('');
+  const [mdMethod, setMdMethod] = useState<TxMethod>('transfer');
+  const [mdNote, setMdNote] = useState('');
+  const [mdSelectedBanks, setMdSelectedBanks] = useState<string[]>([]);
+  const [mdAmounts, setMdAmounts] = useState<Record<string, string>>({});
+  const [savingMd, setSavingMd] = useState(false);
 
   // Manual customer modal
   const [showAddCustomer, setShowAddCustomer] = useState(false);
@@ -407,6 +420,71 @@ export function AdminDashboard({
       notify(extractFriendlyError(err), 'error');
     } finally {
       setSavingAdj(false);
+    }
+  };
+
+  const activeBanksList = useMemo(() => banks.filter((b) => b.active), [banks]);
+  const mdSelectedBankObjs = useMemo(
+    () => activeBanksList.filter((b) => mdSelectedBanks.includes(b.id)),
+    [activeBanksList, mdSelectedBanks]
+  );
+  const mdTotalAmount = useMemo(
+    () =>
+      mdSelectedBankObjs.reduce((sum, b) => {
+        const val = Math.round(Number(mdAmounts[b.id] || 0));
+        return sum + (Number.isFinite(val) && val > 0 ? val : 0);
+      }, 0),
+    [mdSelectedBankObjs, mdAmounts]
+  );
+  const mdCustomerOrders = useMemo(
+    () => (mdCustId ? orders.filter((o) => o.customerId === mdCustId && o.status !== 'cancelled') : []),
+    [orders, mdCustId]
+  );
+
+  const toggleMdBank = (bankId: string) => {
+    setMdSelectedBanks((prev) => {
+      if (prev.includes(bankId)) return prev.filter((id) => id !== bankId);
+      if (prev.length >= 5) {
+        notify('Maksimal 5 rekening tujuan dalam satu transaksi.', 'info');
+        return prev;
+      }
+      return [...prev, bankId];
+    });
+  };
+
+  const handleMultiDepSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (savingMd || !mdCustId || mdSelectedBankObjs.length === 0) return;
+    setSavingMd(true);
+    try {
+      const splits = mdSelectedBankObjs.map((bank) => ({
+        bank,
+        amount: Math.round(Number(mdAmounts[bank.id] || 0)),
+      }));
+      await submitAdminMultiBankDeposit(user, {
+        customerId: mdCustId,
+        mode: mdMode,
+        orderId: mdMode === 'order_payment' ? mdOrderId || null : null,
+        method: mdMethod,
+        note: mdNote,
+        splits,
+      });
+      notify(
+        mdMode === 'deposit'
+          ? `Deposit ${fmtIDR(mdTotalAmount)} (${splits.length} rekening) berhasil ditambahkan ke saldo pembeli.`
+          : `Pembayaran order ${fmtIDR(mdTotalAmount)} (${splits.length} rekening) berhasil dicatat.`,
+        'success'
+      );
+      setMdCustId('');
+      setMdOrderId('');
+      setMdNote('');
+      setMdSelectedBanks([]);
+      setMdAmounts({});
+      setShowMultiDep(false);
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setSavingMd(false);
     }
   };
 
@@ -1190,14 +1268,220 @@ export function AdminDashboard({
               <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
                 <div className="flex items-center justify-between gap-3 flex-wrap">
                   <h2 className="text-base font-semibold text-slate-900">Saldo Pembeli</h2>
-                  <button
-                    type="button"
-                    onClick={() => setShowAdj((v) => !v)}
-                    className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800"
-                  >
-                    {showAdj ? 'Tutup Penyesuaian' : 'Sesuaikan Saldo'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMultiDep((v) => !v);
+                        setShowAdj(false);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      {showMultiDep ? 'Tutup Deposit Multi-Rekening' : 'Deposit / Bayar Multi-Rekening'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAdj((v) => !v);
+                        setShowMultiDep(false);
+                      }}
+                      className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      {showAdj ? 'Tutup Penyesuaian' : 'Sesuaikan Saldo'}
+                    </button>
+                  </div>
                 </div>
+
+                {showMultiDep && (
+                  <form
+                    onSubmit={handleMultiDepSubmit}
+                    className="p-4 sm:p-5 rounded-xl bg-emerald-50/50 border border-emerald-200 space-y-4"
+                  >
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        Catat Deposit / Pembayaran Multi-Rekening
+                      </h3>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        Pilih lebih dari satu rekening tujuan (maks. 5 bank) jika pembeli mentransfer terbagi ke beberapa rekening.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <label className="block space-y-1 min-w-0">
+                        <span className="block text-[11px] font-medium text-slate-700">Pembeli *</span>
+                        <select
+                          value={mdCustId}
+                          onChange={(e) => {
+                            setMdCustId(e.target.value);
+                            setMdOrderId('');
+                          }}
+                          required
+                          className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-base sm:text-xs focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+                        >
+                          <option value="">Pilih pembeli...</option>
+                          {customers.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name} ({fmtIDR(c.balanceIdr)})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="block space-y-1 min-w-0">
+                        <span className="block text-[11px] font-medium text-slate-700">Jenis Pencatatan *</span>
+                        <select
+                          value={mdMode}
+                          onChange={(e) => setMdMode(e.target.value as 'deposit' | 'order_payment')}
+                          className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-base sm:text-xs focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+                        >
+                          <option value="deposit">Deposit Saldo (+ Tambah Saldo)</option>
+                          <option value="order_payment">Bayar Order (Transfer Langsung)</option>
+                        </select>
+                      </label>
+
+                      {mdMode === 'order_payment' ? (
+                        <label className="block space-y-1 min-w-0">
+                          <span className="block text-[11px] font-medium text-slate-700">No. Order (Opsional)</span>
+                          <select
+                            value={mdOrderId}
+                            onChange={(e) => setMdOrderId(e.target.value)}
+                            className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-base sm:text-xs focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+                          >
+                            <option value="">Tanpa tautan order</option>
+                            {mdCustomerOrders.map((o) => (
+                              <option key={o.id} value={o.id}>
+                                {o.id} · {fmtIDR(o.equivalentIdr)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      ) : (
+                        <label className="block space-y-1 min-w-0">
+                          <span className="block text-[11px] font-medium text-slate-700">Metode</span>
+                          <select
+                            value={mdMethod}
+                            onChange={(e) => setMdMethod(e.target.value as TxMethod)}
+                            className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-base sm:text-xs focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+                          >
+                            <option value="transfer">Transfer Bank</option>
+                            <option value="ewallet">E-Wallet</option>
+                            <option value="cash">Setor Tunai</option>
+                          </select>
+                        </label>
+                      )}
+
+                      <label className="block space-y-1 min-w-0">
+                        <span className="block text-[11px] font-medium text-slate-700">Catatan</span>
+                        <input
+                          type="text"
+                          value={mdNote}
+                          onChange={(e) => setMdNote(e.target.value)}
+                          placeholder="Contoh: Transfer dibagi BCA & Mandiri"
+                          maxLength={LIMITS.NOTE_MAX}
+                          className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-base sm:text-xs focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+                        />
+                      </label>
+                    </div>
+
+                    {activeBanksList.length === 0 ? (
+                      <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                        Belum ada rekening bank aktif. Tambahkan rekening di tab <strong>Rekening Bank</strong> terlebih dahulu.
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-slate-700">
+                            Pilih Rekening Tujuan Transfer (bisa lebih dari 1, maks. 5) *
+                          </span>
+                          {mdSelectedBankObjs.length > 0 && (
+                            <span className="text-xs font-semibold text-emerald-800">
+                              {mdSelectedBankObjs.length} rekening dipilih
+                            </span>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                          {activeBanksList.map((b) => {
+                            const checked = mdSelectedBanks.includes(b.id);
+                            return (
+                              <div
+                                key={b.id}
+                                className={`p-3 rounded-xl border transition-colors space-y-2 ${
+                                  checked
+                                    ? 'border-emerald-600 bg-white'
+                                    : 'border-slate-200 bg-white/80 hover:border-slate-300'
+                                }`}
+                              >
+                                <label className="flex items-start gap-2.5 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleMdBank(b.id)}
+                                    className="mt-0.5 w-4 h-4 accent-emerald-600 rounded"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="text-xs font-semibold text-slate-900">{b.bankName}</div>
+                                    <div className="text-[11px] font-mono text-blue-700 font-semibold tabular-nums">
+                                      {b.bankAccount}
+                                    </div>
+                                    <div className="text-[11px] text-slate-500 truncate">a.n {b.bankHolder}</div>
+                                  </div>
+                                </label>
+                                {checked && (
+                                  <input
+                                    type="number"
+                                    inputMode="numeric"
+                                    min="1"
+                                    max={LIMITS.MAX_AMOUNT_IDR}
+                                    step="1"
+                                    value={mdAmounts[b.id] || ''}
+                                    onChange={(e) =>
+                                      setMdAmounts((prev) => ({ ...prev, [b.id]: e.target.value }))
+                                    }
+                                    placeholder={`Nominal ke ${b.bankName} (IDR)`}
+                                    required
+                                    className="w-full h-9 px-2.5 rounded-lg border border-slate-300 bg-slate-50 text-base sm:text-xs font-mono tabular-nums focus:outline-none focus:bg-white focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+                                  />
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-emerald-200/80">
+                      <div className="text-xs text-slate-700">
+                        Total Gabungan:{' '}
+                        <strong className="text-sm font-mono tabular-nums text-emerald-800">
+                          {fmtIDR(mdTotalAmount)}
+                        </strong>
+                        {mdSelectedBankObjs.length > 0 && (
+                          <span className="text-slate-500 ml-1">
+                            ({mdSelectedBankObjs.length} rekening)
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowMultiDep(false)}
+                          className="px-3.5 py-2 rounded-lg text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingMd || !mdCustId || mdSelectedBankObjs.length === 0 || mdTotalAmount <= 0}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          {savingMd && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          {savingMd ? 'Menyimpan...' : 'Simpan Transaksi'}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                )}
 
                 {showAdj && (
                   <form
@@ -2069,15 +2353,21 @@ export function AdminDashboard({
         />
       )}
 
-      {viewProofTx?.proofId && (
-        <ProofViewerModal
-          proofId={viewProofTx.proofId}
-          title={`Bukti Deposit — ${viewProofTx.userName}`}
-          meta={`Nominal: ${fmtIDR(viewProofTx.amount)}`}
-          bankSnapshot={viewProofTx.bankSnapshot}
-          onClose={() => setViewProofTx(null)}
-        />
-      )}
+      {viewProofTx && (() => {
+        const firstProofId =
+          viewProofTx.proofId || viewProofTx.bankSplits?.find((s) => Boolean(s.proofId))?.proofId || null;
+        if (!firstProofId) return null;
+        return (
+          <ProofViewerModal
+            proofId={firstProofId}
+            title={`Bukti Deposit — ${viewProofTx.userName}`}
+            meta={`Nominal: ${fmtIDR(viewProofTx.amount)}`}
+            bankSnapshot={viewProofTx.bankSnapshot}
+            bankSplits={viewProofTx.bankSplits}
+            onClose={() => setViewProofTx(null)}
+          />
+        );
+      })()}
 
       {rejectTx && (
         <Modal

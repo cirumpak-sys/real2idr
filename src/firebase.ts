@@ -70,7 +70,8 @@ export function extractFriendlyError(err: unknown): string {
         return 'Kuota harian database tercapai. Silakan coba kembali besok atau tingkatkan paket database.';
       }
       if (parsed.error.toLowerCase().includes('permission')) {
-        return 'Akses ditolak oleh aturan keamanan database. Pastikan akun Anda memiliki izin yang sesuai.';
+        const target = parsed.path ? ` (${parsed.operationType || 'akses'} ${parsed.path})` : '';
+        return `Akses ditolak oleh aturan keamanan database${target}. Pastikan akun Anda memiliki izin yang sesuai.`;
       }
       return parsed.error;
     }

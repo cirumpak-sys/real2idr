@@ -21,6 +21,7 @@ import {
   ORDER_TRANSITIONS,
   type AuditCategory,
   type BankAccount,
+  type BankSplitEntry,
   type CurrencyCode,
   type CustomerRecord,
   type GlobalSettings,
@@ -1049,6 +1050,10 @@ export async function createOrderByBuyer(
   if (!buyer.customerId || customer.linkedUid !== buyer.uid) {
     throw new Error('Akun pembeli Anda belum aktif. Lengkapi nomor WhatsApp terlebih dahulu.');
   }
+  const safeCustomerId = String(customer.id || '').trim();
+  if (!isValidNormalizedPhone(safeCustomerId)) {
+    throw new Error('ID profil pembeli (WhatsApp) tidak valid. Hubungi Admin untuk bantuan.');
+  }
   const nominal = Number(input.nominal);
   const kurs = Number(defaultKurs || 4865);
   const tujuan = clip(input.tujuan, LIMITS.TUJUAN_MAX);
@@ -1069,8 +1074,9 @@ export async function createOrderByBuyer(
   }
 
   const orderId = makeId('ORD');
-  const assignedSalesId = customer.assignedSalesId || 'unassigned';
-  const assignedSalesName = customer.assignedSalesName || 'Menunggu PIC / Agen';
+  const assignedSalesId = clip(customer.assignedSalesId, 128) || 'unassigned';
+  const assignedSalesName = clip(customer.assignedSalesName || 'Menunggu PIC / Agen', LIMITS.NAME_MAX);
+  const safeCustomerName = clip(customer.name || buyer.name || 'Pembeli', LIMITS.NAME_MAX);
 
   const isTerm = Boolean(input.isTermDeposit);
   const dpAmount = isTerm ? Math.max(0, Math.round(Number(input.termDepositAmountIdr || 0))) : 0;
@@ -1079,10 +1085,10 @@ export async function createOrderByBuyer(
     await setDoc(doc(db, 'orders', orderId), {
       id: orderId,
       date: todayStr(),
-      customerId: customer.id,
-      customerName: customer.name,
+      customerId: safeCustomerId,
+      customerName: safeCustomerName,
       buyerUid: buyer.uid,
-      buyerPhone: customer.phone,
+      buyerPhone: safeCustomerId,
       nominal,
       currency: input.currency,
       kurs,
@@ -1119,12 +1125,182 @@ export async function createOrderByBuyer(
       buyer,
       'order',
       'Pesanan Baru oleh Pembeli',
-      `${orderId} · ${customer.name} · ${nominal.toLocaleString('id-ID')} ${input.currency}${isTerm ? ' (Ajuan Deposit Berjangka)' : ''}`,
+      `${orderId} · ${safeCustomerName} · ${nominal.toLocaleString('id-ID')} ${input.currency}${isTerm ? ' (Ajuan Deposit Berjangka)' : ''}`,
       orderId
     );
     return orderId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `orders/${orderId}`);
+  }
+}
+
+export interface BankSplitInput {
+  bank: BankAccount;
+  amount: number;
+  proof?: { dataUrl: string; mimeType: 'image/jpeg' } | null;
+}
+
+export async function submitMultiBankDepositRequest(
+  buyer: UserProfile,
+  customer: CustomerRecord,
+  splitsInput: BankSplitInput[],
+  method: TxMethod,
+  note: string,
+  sharedProof: { dataUrl: string; mimeType: 'image/jpeg' } | null,
+  idempotencyKey: string
+): Promise<string> {
+  if (!buyer.customerId || customer.linkedUid !== buyer.uid) {
+    throw new Error('Akun Google Anda belum terhubung ke profil pembeli. Hubungi Admin.');
+  }
+  if (!['transfer', 'ewallet', 'cash'].includes(method)) {
+    throw new Error('Metode deposit tidak valid.');
+  }
+  if (!splitsInput.length || splitsInput.length > 5) {
+    throw new Error('Pilih antara 1 hingga 5 rekening tujuan transfer.');
+  }
+
+  const seenBanks = new Set<string>();
+  const normalizedSplits: { bank: BankAccount; amount: number; proof: { dataUrl: string; mimeType: 'image/jpeg' } | null }[] = [];
+  let totalAmount = 0;
+
+  for (const s of splitsInput) {
+    if (!s.bank.active) {
+      throw new Error(`Rekening ${s.bank.bankName} (${s.bank.bankAccount}) sedang nonaktif.`);
+    }
+    if (seenBanks.has(s.bank.id)) {
+      throw new Error(`Rekening ${s.bank.bankName} dipilih lebih dari sekali.`);
+    }
+    seenBanks.add(s.bank.id);
+    const amt = Math.round(Number(s.amount));
+    if (!Number.isFinite(amt) || amt <= 0 || amt > LIMITS.MAX_DEPOSIT_IDR) {
+      throw new Error(`Nominal transfer ke ${s.bank.bankName} harus lebih dari Rp 0.`);
+    }
+    totalAmount += amt;
+    normalizedSplits.push({ bank: s.bank, amount: amt, proof: s.proof || null });
+  }
+
+  if (totalAmount <= 0 || totalAmount > LIMITS.MAX_DEPOSIT_IDR) {
+    throw new Error(`Total deposit harus antara Rp 1 dan Rp ${LIMITS.MAX_DEPOSIT_IDR.toLocaleString('id-ID')}.`);
+  }
+
+  const firstProofSource = sharedProof || normalizedSplits.find((s) => Boolean(s.proof))?.proof || null;
+  if (!firstProofSource) {
+    throw new Error('Unggah minimal 1 bukti transfer sebelum mengirim permintaan deposit.');
+  }
+
+  const txId = makeId('TX');
+  const primaryBank = normalizedSplits[0].bank;
+
+  try {
+    const batch = writeBatch(db);
+    let fallbackProofId: string | null = null;
+
+    if (sharedProof) {
+      fallbackProofId = makeId('PRF');
+      batch.set(doc(db, 'proofs', fallbackProofId), {
+        id: fallbackProofId,
+        kind: 'deposit_proof',
+        dataUrl: sharedProof.dataUrl,
+        mimeType: sharedProof.mimeType,
+        uploadedBy: buyer.uid,
+        buyerUid: buyer.uid,
+        salesId: null,
+        senderId: null,
+        orderId: null,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    const bankSplitsPayload: BankSplitEntry[] = [];
+    for (const item of normalizedSplits) {
+      let itemProofId: string | null = null;
+      if (item.proof) {
+        itemProofId = makeId('PRF');
+        batch.set(doc(db, 'proofs', itemProofId), {
+          id: itemProofId,
+          kind: 'deposit_proof',
+          dataUrl: item.proof.dataUrl,
+          mimeType: item.proof.mimeType,
+          uploadedBy: buyer.uid,
+          buyerUid: buyer.uid,
+          salesId: null,
+          senderId: null,
+          orderId: null,
+          createdAt: serverTimestamp(),
+        });
+        if (!fallbackProofId) fallbackProofId = itemProofId;
+      } else {
+        itemProofId = fallbackProofId;
+      }
+      bankSplitsPayload.push({
+        bankId: item.bank.id,
+        bankName: clip(item.bank.bankName, LIMITS.BANK_NAME_MAX),
+        bankAccount: clip(item.bank.bankAccount, LIMITS.BANK_ACCOUNT_MAX),
+        bankHolder: clip(item.bank.bankHolder, LIMITS.BANK_HOLDER_MAX),
+        amount: item.amount,
+        proofId: itemProofId,
+      });
+    }
+
+    const primaryProofId = bankSplitsPayload[0].proofId || fallbackProofId;
+    if (!primaryProofId) {
+      throw new Error('Bukti transfer wajib diunggah.');
+    }
+    const finalSplits = bankSplitsPayload.map((s) => ({
+      ...s,
+      proofId: s.proofId || primaryProofId,
+    }));
+
+    const bankSummary = finalSplits
+      .map((s) => `${s.bankName} ${s.bankAccount} (Rp ${s.amount.toLocaleString('id-ID')})`)
+      .join(' + ');
+
+    const defaultNote =
+      finalSplits.length > 1
+        ? `Deposit multi-rekening (${finalSplits.length} bank) via ${method}`
+        : `Deposit via ${method}`;
+
+    batch.set(doc(db, 'transactions', txId), {
+      id: txId,
+      customerId: customer.id,
+      buyerUid: buyer.uid,
+      userName: clip(customer.name, LIMITS.NAME_MAX),
+      type: 'deposit',
+      direction: 'credit',
+      amount: totalAmount,
+      method,
+      status: 'pending',
+      note: clip(note || defaultNote, LIMITS.NOTE_MAX),
+      rejectReason: null,
+      orderId: null,
+      proofId: primaryProofId,
+      bankId: primaryBank.id,
+      bankSnapshot: {
+        id: primaryBank.id,
+        bankName: clip(primaryBank.bankName, LIMITS.BANK_NAME_MAX),
+        bankAccount: clip(primaryBank.bankAccount, LIMITS.BANK_ACCOUNT_MAX),
+        bankHolder: clip(primaryBank.bankHolder, LIMITS.BANK_HOLDER_MAX),
+      },
+      bankSplits: finalSplits,
+      idempotencyKey: clip(idempotencyKey, 80),
+      createdBy: buyer.uid,
+      reviewedBy: null,
+      reviewedAt: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+
+    await writeAudit(
+      buyer,
+      'payment',
+      finalSplits.length > 1 ? 'Ajukan Deposit Multi-Rekening' : 'Ajukan Deposit',
+      `${customer.name} mengajukan deposit Rp ${totalAmount.toLocaleString('id-ID')} ke ${bankSummary}.`,
+      txId
+    );
+    return txId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `transactions/${txId}`);
   }
 }
 
@@ -1138,68 +1314,140 @@ export async function submitDepositRequest(
   proof: { dataUrl: string; mimeType: 'image/jpeg' },
   idempotencyKey: string
 ): Promise<string> {
-  if (!buyer.customerId || customer.linkedUid !== buyer.uid) {
-    throw new Error('Akun Google Anda belum terhubung ke profil pembeli. Hubungi Admin.');
+  return submitMultiBankDepositRequest(
+    buyer,
+    customer,
+    [{ bank, amount: amountRaw, proof }],
+    method,
+    note,
+    null,
+    idempotencyKey
+  );
+}
+
+export interface AdminMultiBankDepositInput {
+  customerId: string;
+  mode: 'deposit' | 'order_payment';
+  orderId?: string | null;
+  method: TxMethod;
+  note?: string;
+  splits: { bank: BankAccount; amount: number }[];
+}
+
+/**
+ * Allows Admin to record a buyer deposit or direct order payment split across 1–5 company bank accounts.
+ * - `deposit`: credits the buyer's `balanceIdr` atomically by the combined total.
+ * - `order_payment`: logs a direct multi-bank transfer received against an optional `orderId` without changing `balanceIdr`.
+ */
+export async function submitAdminMultiBankDeposit(
+  admin: UserProfile,
+  input: AdminMultiBankDepositInput
+): Promise<string> {
+  if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat mencatat deposit / pembayaran.');
+  if (!input.customerId) throw new Error('Pilih pembeli terlebih dahulu.');
+  if (!['transfer', 'ewallet', 'cash'].includes(input.method)) {
+    throw new Error('Metode pembayaran tidak valid.');
   }
-  const amount = Math.round(Number(amountRaw));
-  if (!Number.isFinite(amount) || amount <= 0 || amount > LIMITS.MAX_DEPOSIT_IDR) {
-    throw new Error(`Jumlah deposit harus antara Rp 1 dan Rp ${LIMITS.MAX_DEPOSIT_IDR.toLocaleString('id-ID')}.`);
+  if (!input.splits.length || input.splits.length > 5) {
+    throw new Error('Pilih antara 1 hingga 5 rekening tujuan transfer.');
   }
-  if (!bank.active) throw new Error('Rekening tujuan yang dipilih sedang nonaktif.');
-  if (!['transfer', 'ewallet', 'cash'].includes(method)) throw new Error('Metode deposit tidak valid.');
+
+  const seen = new Set<string>();
+  const bankSplits: BankSplitEntry[] = [];
+  let totalAmount = 0;
+
+  for (const s of input.splits) {
+    if (seen.has(s.bank.id)) {
+      throw new Error(`Rekening ${s.bank.bankName} dipilih lebih dari sekali.`);
+    }
+    seen.add(s.bank.id);
+    const amt = Math.round(Number(s.amount));
+    if (!Number.isFinite(amt) || amt <= 0 || amt > LIMITS.MAX_AMOUNT_IDR) {
+      throw new Error(`Nominal untuk ${s.bank.bankName} harus lebih dari Rp 0.`);
+    }
+    totalAmount += amt;
+    bankSplits.push({
+      bankId: s.bank.id,
+      bankName: clip(s.bank.bankName, LIMITS.BANK_NAME_MAX),
+      bankAccount: clip(s.bank.bankAccount, LIMITS.BANK_ACCOUNT_MAX),
+      bankHolder: clip(s.bank.bankHolder, LIMITS.BANK_HOLDER_MAX),
+      amount: amt,
+      proofId: null,
+    });
+  }
+
+  if (totalAmount <= 0 || totalAmount > LIMITS.MAX_AMOUNT_IDR) {
+    throw new Error('Total nominal tidak valid.');
+  }
 
   const txId = makeId('TX');
-  const proofId = makeId('PRF');
+  const primaryBank = input.splits[0].bank;
+  const custRef = doc(db, 'customers', input.customerId);
+  const cleanOrderId = input.orderId ? clip(input.orderId, 64) : null;
 
   try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'proofs', proofId), {
-      id: proofId,
-      kind: 'deposit_proof',
-      dataUrl: proof.dataUrl,
-      mimeType: proof.mimeType,
-      uploadedBy: buyer.uid,
-      buyerUid: buyer.uid,
-      salesId: null,
-      senderId: null,
-      orderId: null,
-      createdAt: serverTimestamp(),
+    const custName = await runTransaction(db, async (trx) => {
+      const custSnap = await trx.get(custRef);
+      if (!custSnap.exists()) throw new Error('Data pembeli tidak ditemukan.');
+      const cust = custSnap.data() as CustomerRecord;
+
+      if (input.mode === 'deposit') {
+        trx.update(custRef, {
+          balanceIdr: Number(cust.balanceIdr || 0) + totalAmount,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const defaultNote =
+        input.mode === 'deposit'
+          ? bankSplits.length > 1
+            ? `Deposit dicatat Admin (${bankSplits.length} rekening)`
+            : 'Deposit dicatat Admin'
+          : bankSplits.length > 1
+            ? `Pembayaran order transfer langsung (${bankSplits.length} rekening)`
+            : 'Pembayaran order transfer langsung';
+
+      trx.set(doc(db, 'transactions', txId), {
+        id: txId,
+        customerId: cust.id,
+        buyerUid: cust.linkedUid || null,
+        userName: clip(cust.name, LIMITS.NAME_MAX),
+        type: input.mode,
+        direction: 'credit',
+        amount: totalAmount,
+        method: input.method,
+        status: 'approved',
+        note: clip(input.note || defaultNote, LIMITS.NOTE_MAX),
+        rejectReason: null,
+        orderId: input.mode === 'order_payment' ? cleanOrderId : null,
+        proofId: null,
+        bankId: primaryBank.id,
+        bankSnapshot: {
+          id: primaryBank.id,
+          bankName: clip(primaryBank.bankName, LIMITS.BANK_NAME_MAX),
+          bankAccount: clip(primaryBank.bankAccount, LIMITS.BANK_ACCOUNT_MAX),
+          bankHolder: clip(primaryBank.bankHolder, LIMITS.BANK_HOLDER_MAX),
+        },
+        bankSplits,
+        idempotencyKey: `ADM-${txId}`,
+        createdBy: admin.uid,
+        reviewedBy: admin.uid,
+        reviewedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return cust.name;
     });
-    batch.set(doc(db, 'transactions', txId), {
-      id: txId,
-      customerId: customer.id,
-      buyerUid: buyer.uid,
-      userName: customer.name,
-      type: 'deposit',
-      direction: 'credit',
-      amount,
-      method,
-      status: 'pending',
-      note: clip(note || `Deposit via ${method}`, LIMITS.NOTE_MAX),
-      rejectReason: null,
-      orderId: null,
-      proofId,
-      bankId: bank.id,
-      bankSnapshot: {
-        id: bank.id,
-        bankName: bank.bankName,
-        bankAccount: bank.bankAccount,
-        bankHolder: bank.bankHolder,
-      },
-      idempotencyKey: clip(idempotencyKey, 80),
-      createdBy: buyer.uid,
-      reviewedBy: null,
-      reviewedAt: null,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
+
+    const summary = bankSplits
+      .map((s) => `${s.bankName} ${s.bankAccount} (Rp ${s.amount.toLocaleString('id-ID')})`)
+      .join(' + ');
 
     await writeAudit(
-      buyer,
+      admin,
       'payment',
-      'Ajukan Deposit',
-      `${customer.name} mengajukan deposit Rp ${amount.toLocaleString('id-ID')} ke ${bank.bankName} ${bank.bankAccount}.`,
+      input.mode === 'deposit' ? 'Catat Deposit Multi-Rekening' : 'Catat Pembayaran Multi-Rekening',
+      `${custName} · Rp ${totalAmount.toLocaleString('id-ID')} via ${summary}${cleanOrderId ? ` (${cleanOrderId})` : ''}.`,
       txId
     );
     return txId;

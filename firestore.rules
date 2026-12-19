@@ -69,6 +69,39 @@ service cloud.firestore {
       return isAdmin() || isSales() || isPengirim();
     }
 
+    function buyerOwnsCustomer(customerId) {
+      return exists(/databases/$(database)/documents/customers/$(customerId)) &&
+        get(/databases/$(database)/documents/customers/$(customerId)).data.get('linkedUid', null) == request.auth.uid;
+    }
+
+    function buyerOrderSalesAllowed(customerId, salesId) {
+      return salesId == 'unassigned' ||
+        salesId == get(/databases/$(database)/documents/customers/$(customerId)).data.get('assignedSalesId', 'unassigned');
+    }
+
+    function isValidBankSplitItem(item) {
+      return item is map &&
+        item.keys().hasAll(['bankId', 'bankName', 'bankAccount', 'bankHolder', 'amount']) &&
+        item.keys().hasOnly(['bankId', 'bankName', 'bankAccount', 'bankHolder', 'amount', 'proofId']) &&
+        isValidId(item.bankId) &&
+        item.bankName is string && item.bankName.size() >= 1 && item.bankName.size() <= 60 &&
+        item.bankAccount is string && item.bankAccount.size() >= 1 && item.bankAccount.size() <= 40 &&
+        item.bankHolder is string && item.bankHolder.size() >= 1 && item.bankHolder.size() <= 120 &&
+        item.amount is number && item.amount > 0 && item.amount <= 50000000000 &&
+        (!('proofId' in item) || item.proofId == null || isValidId(item.proofId));
+    }
+
+    function isValidBankSplits(splits) {
+      return splits is list &&
+        splits.size() >= 1 &&
+        splits.size() <= 5 &&
+        isValidBankSplitItem(splits[0]) &&
+        (splits.size() < 2 || isValidBankSplitItem(splits[1])) &&
+        (splits.size() < 3 || isValidBankSplitItem(splits[2])) &&
+        (splits.size() < 4 || isValidBankSplitItem(splits[3])) &&
+        (splits.size() < 5 || isValidBankSplitItem(splits[4]));
+    }
+
     // 3. Entity Validation Blueprints
     function isValidUser(data, uid) {
       return data.keys().hasAll(['uid', 'name', 'email', 'phone', 'role', 'active', 'createdAt', 'updatedAt']) &&
@@ -291,7 +324,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'customerId', 'buyerUid', 'userName', 'type', 'direction', 'amount', 'method',
-          'status', 'note', 'rejectReason', 'orderId', 'proofId', 'bankId', 'bankSnapshot',
+          'status', 'note', 'rejectReason', 'orderId', 'proofId', 'bankId', 'bankSnapshot', 'bankSplits',
           'idempotencyKey', 'createdBy', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'
         ]) &&
         data.id == txId &&
@@ -317,6 +350,7 @@ service cloud.firestore {
           data.bankSnapshot.bankAccount is string && data.bankSnapshot.bankAccount.size() <= 40 &&
           data.bankSnapshot.bankHolder is string && data.bankSnapshot.bankHolder.size() <= 120
         )) &&
+        (!('bankSplits' in data) || data.bankSplits == null || isValidBankSplits(data.bankSplits)) &&
         data.idempotencyKey is string && data.idempotencyKey.size() >= 6 && data.idempotencyKey.size() <= 80 &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         (!('reviewedBy' in data) || data.reviewedBy == null || (data.reviewedBy is string && data.reviewedBy.size() <= 128)) &&
@@ -611,10 +645,13 @@ service cloud.firestore {
       allow create: if isValidId(orderId) && isVerifiedUser() && isValidOrder(incoming(), orderId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        incoming().createdBy == request.auth.uid &&
-        existsAfter(/databases/$(database)/documents/customers/$(incoming().customerId)) && (
-          (isAdmin() && incoming().createdByRole == 'admin' && incoming().status == 'pending') ||
+        incoming().createdBy == request.auth.uid && (
+          (isAdmin() &&
+            existsAfter(/databases/$(database)/documents/customers/$(incoming().customerId)) &&
+            incoming().createdByRole == 'admin' &&
+            incoming().status == 'pending') ||
           (isSales() &&
+            existsAfter(/databases/$(database)/documents/customers/$(incoming().customerId)) &&
             incoming().createdByRole == 'sales' &&
             incoming().salesId == request.auth.uid &&
             incoming().status in ['pending', 'processing'] &&
@@ -626,21 +663,14 @@ service cloud.firestore {
           (isPembeli() &&
             incoming().createdByRole == 'pembeli' &&
             incoming().buyerUid == request.auth.uid &&
-            exists(/databases/$(database)/documents/customers/$(incoming().customerId)) &&
-            get(/databases/$(database)/documents/customers/$(incoming().customerId)).data.linkedUid == request.auth.uid &&
+            buyerOwnsCustomer(incoming().customerId) &&
+            buyerOrderSalesAllowed(incoming().customerId, incoming().salesId) &&
             incoming().status == 'pending' &&
             incoming().paymentStatus == 'unpaid' &&
             incoming().paidFromBalanceIdr == 0 &&
             incoming().hasSenderProof == false &&
             (!('senderId' in incoming()) || incoming().senderId == null) &&
-            (!('senderProofId' in incoming()) || incoming().senderProofId == null) &&
-            (
-              incoming().salesId == 'unassigned' ||
-              (
-                'assignedSalesId' in get(/databases/$(database)/documents/customers/$(incoming().customerId)).data &&
-                incoming().salesId == get(/databases/$(database)/documents/customers/$(incoming().customerId)).data.assignedSalesId
-              )
-            ))
+            (!('senderProofId' in incoming()) || incoming().senderProofId == null))
         );
       allow update: if isValidId(orderId) && isVerifiedUser() && isValidOrder(incoming(), orderId) &&
         incoming().updatedAt == request.time &&

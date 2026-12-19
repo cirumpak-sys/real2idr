@@ -152,6 +152,15 @@ export interface BankSnapshot {
   bankHolder: string;
 }
 
+export interface BankSplitEntry {
+  bankId: string;
+  bankName: string;
+  bankAccount: string;
+  bankHolder: string;
+  amount: number;
+  proofId?: string | null;
+}
+
 export interface GlobalSettings {
   commissionEnabled?: boolean;
   commissionRate: number;
@@ -227,6 +236,7 @@ export interface TransactionRecord {
   proofId?: string | null;
   bankId?: string | null;
   bankSnapshot?: BankSnapshot | null;
+  bankSplits?: BankSplitEntry[] | null;
   idempotencyKey: string;
   createdBy: string;
   reviewedBy?: string | null;

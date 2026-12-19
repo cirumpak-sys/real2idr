@@ -80,11 +80,25 @@ export function TxTable({
                   {t.orderId && (
                     <div className="font-mono text-[11px] text-blue-700 mt-0.5">{t.orderId}</div>
                   )}
-                  {t.bankSnapshot && (
+                  {t.bankSplits && t.bankSplits.length > 1 ? (
+                    <div className="mt-1 space-y-0.5 border-l-2 border-emerald-300 pl-2">
+                      <div className="text-[11px] font-semibold text-emerald-800">
+                        Multi-Rekening ({t.bankSplits.length} bank)
+                      </div>
+                      {t.bankSplits.map((sp) => (
+                        <div
+                          key={`${t.id}-${sp.bankId}`}
+                          className="font-mono text-[11px] text-slate-600 tabular-nums"
+                        >
+                          {sp.bankName} · {sp.bankAccount}: <span className="font-semibold text-slate-800">{fmtIDR(sp.amount)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : t.bankSnapshot ? (
                     <div className="font-mono text-[11px] text-slate-500 mt-0.5 tabular-nums">
                       {t.bankSnapshot.bankName} · {t.bankSnapshot.bankAccount}
                     </div>
-                  )}
+                  ) : null}
                 </td>
                 <td
                   className={`py-3 px-4 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
@@ -95,7 +109,7 @@ export function TxTable({
                 </td>
                 <td className="py-3 px-4 whitespace-nowrap">
                   <div className="inline-flex items-center gap-1.5">
-                    {t.proofId && onViewProof && (
+                    {(t.proofId || t.bankSplits?.some((s) => Boolean(s.proofId))) && onViewProof && (
                       <button
                         type="button"
                         onClick={() => onViewProof(t)}

@@ -202,6 +202,7 @@
         "proofId": { "type": "string", "maxLength": 64 },
         "bankId": { "type": "string", "maxLength": 64 },
         "bankSnapshot": { "type": "object" },
+        "bankSplits": { "type": "array", "maxItems": 5 },
         "idempotencyKey": { "type": "string", "maxLength": 80 },
         "createdBy": { "type": "string", "maxLength": 128 },
         "reviewedBy": { "type": "string", "maxLength": 128 },
