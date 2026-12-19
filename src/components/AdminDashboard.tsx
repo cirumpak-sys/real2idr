@@ -7,6 +7,7 @@ import {
   Link2,
   Loader2,
   LogOut,
+  MapPin,
   Menu,
   MessageCircle,
   Package,
@@ -29,6 +30,7 @@ import {
   STATUS_META,
   type AuditLogRecord,
   type BankAccount,
+  type CourierLocationRecord,
   type CustomerRecord,
   type GlobalSettings,
   type OrderRecord,
@@ -81,10 +83,13 @@ import {
 } from '../lib/pdf';
 import { BrandLogo } from './BrandLogo';
 import { PWAInstallButton } from './PWAInstallButton';
+import { OrderChatModal } from './OrderChatModal';
+import { AdminLiveFleetPanel, LiveLocationModal } from './LiveLocationModal';
 
 type AdminTab =
   | 'dashboard'
   | 'orders'
+  | 'live'
   | 'customers'
   | 'transactions'
   | 'sales'
@@ -102,6 +107,7 @@ interface AdminDashboardProps {
   staffList: StaffDirectoryEntry[];
   staffInvites: StaffInviteRecord[];
   auditLogs: AuditLogRecord[];
+  courierLocations: CourierLocationRecord[];
   settings: GlobalSettings | null;
   onSignOut: () => void;
 }
@@ -116,6 +122,7 @@ export function AdminDashboard({
   staffList,
   staffInvites,
   auditLogs,
+  courierLocations,
   settings,
   onSignOut,
 }: AdminDashboardProps) {
@@ -134,6 +141,8 @@ export function AdminDashboard({
   // Modals & action states
   const [viewProofOrder, setViewProofOrder] = useState<OrderRecord | null>(null);
   const [viewProofTx, setViewProofTx] = useState<TransactionRecord | null>(null);
+  const [chatOrder, setChatOrder] = useState<OrderRecord | null>(null);
+  const [mapOrder, setMapOrder] = useState<OrderRecord | null>(null);
   const [busyTxId, setBusyTxId] = useState<string | null>(null);
   const [rejectTx, setRejectTx] = useState<TransactionRecord | null>(null);
   const [rejectReason, setRejectReason] = useState('');
@@ -757,9 +766,18 @@ export function AdminDashboard({
     }
   };
 
+  const liveCouriersCount = useMemo(
+    () =>
+      courierLocations.filter(
+        (l) => l.isSharing && Date.now() - (l.updatedAt?.toMillis?.() ?? 0) <= 5 * 60 * 1000
+      ).length,
+    [courierLocations]
+  );
+
   const navItems: { id: AdminTab; label: string; icon: typeof BarChart3; badge?: number }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: BarChart3 },
     { id: 'orders', label: 'Pesanan', icon: Package, badge: pendingOrdersCount },
+    { id: 'live', label: 'Live Kurir', icon: MapPin, badge: liveCouriersCount },
     { id: 'customers', label: 'Pembeli', icon: UserPlus },
     { id: 'transactions', label: 'Transaksi', icon: Wallet, badge: pendingDeposits.length },
     { id: 'sales', label: 'PIC / Agen & Pengirim', icon: TrendingUp },
@@ -1128,6 +1146,8 @@ export function AdminDashboard({
                         onAssignSender={handleAssignSender}
                         onUpdateTermDeposit={handleUpdateTermDeposit}
                         onViewProof={(ord) => setViewProofOrder(ord)}
+                        onOpenChat={(ord) => setChatOrder(ord)}
+                        onOpenLiveLocation={(ord) => setMapOrder(ord)}
                         onOpenAddStaff={openAddStaffModal}
                       />
                     ))}
@@ -1135,6 +1155,16 @@ export function AdminDashboard({
                 )}
               </section>
             </div>
+          )}
+
+          {/* TAB: LIVE COURIER TRACKING */}
+          {tab === 'live' && (
+            <AdminLiveFleetPanel
+              locations={courierLocations}
+              orders={orders}
+              onOpenOrderChat={(ord) => setChatOrder(ord)}
+              onOpenOrderMap={(ord) => setMapOrder(ord)}
+            />
           )}
 
           {/* TAB: CUSTOMERS CRM */}
@@ -2927,6 +2957,33 @@ export function AdminDashboard({
             </div>
           </form>
         </Modal>
+      )}
+
+      {chatOrder && (
+        <OrderChatModal
+          order={chatOrder}
+          user={user}
+          initialChannel="delivery"
+          onClose={() => setChatOrder(null)}
+          onOpenLiveLocation={() => {
+            const ord = chatOrder;
+            setChatOrder(null);
+            setMapOrder(ord);
+          }}
+        />
+      )}
+
+      {mapOrder && (
+        <LiveLocationModal
+          order={mapOrder}
+          user={user}
+          onClose={() => setMapOrder(null)}
+          onOpenChat={() => {
+            const ord = mapOrder;
+            setMapOrder(null);
+            setChatOrder(ord);
+          }}
+        />
       )}
     </div>
   );

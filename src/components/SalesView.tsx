@@ -26,6 +26,8 @@ import { OrderCard } from './OrderCard';
 import { Modal, ProofViewerModal } from './Modal';
 import { OrderStatusBadge } from './StatusBadge';
 import { CashSarBanner } from './CashSarBanner';
+import { OrderChatModal } from './OrderChatModal';
+import { LiveLocationModal } from './LiveLocationModal';
 
 interface SalesViewProps {
   user: UserProfile;
@@ -41,6 +43,8 @@ export function SalesView({ user, orders, customers, staffList, buyerInvites, se
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'unassigned' | OrderStatus>('all');
   const [proofOrder, setProofOrder] = useState<OrderRecord | null>(null);
+  const [chatOrder, setChatOrder] = useState<OrderRecord | null>(null);
+  const [mapOrder, setMapOrder] = useState<OrderRecord | null>(null);
 
   // Add buyer modal (PIC / Agen can ONLY register buyers)
   const [showAddBuyer, setShowAddBuyer] = useState(false);
@@ -365,6 +369,8 @@ export function SalesView({ user, orders, customers, staffList, buyerInvites, se
                 onAssignSender={handleAssignSender}
                 onUpdateTermDeposit={handleUpdateTermDeposit}
                 onViewProof={(o) => setProofOrder(o)}
+                onOpenChat={(o) => setChatOrder(o)}
+                onOpenLiveLocation={(o) => setMapOrder(o)}
                 onUpdateSalesNotes={handleUpdateNotes}
               />
             ))}
@@ -595,6 +601,37 @@ export function SalesView({ user, orders, customers, staffList, buyerInvites, se
           title={`Bukti Penyerahan — ${proofOrder.id}`}
           meta={`Penerima: ${proofOrder.customerName}`}
           onClose={() => setProofOrder(null)}
+        />
+      )}
+
+      {chatOrder && (
+        <OrderChatModal
+          order={chatOrder}
+          user={user}
+          initialChannel="delivery"
+          onClose={() => setChatOrder(null)}
+          onOpenLiveLocation={
+            chatOrder.senderId
+              ? () => {
+                  const ord = chatOrder;
+                  setChatOrder(null);
+                  setMapOrder(ord);
+                }
+              : undefined
+          }
+        />
+      )}
+
+      {mapOrder && (
+        <LiveLocationModal
+          order={mapOrder}
+          user={user}
+          onClose={() => setMapOrder(null)}
+          onOpenChat={() => {
+            const ord = mapOrder;
+            setMapOrder(null);
+            setChatOrder(ord);
+          }}
         />
       )}
     </div>

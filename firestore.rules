@@ -69,16 +69,6 @@ service cloud.firestore {
       return isAdmin() || isSales() || isPengirim();
     }
 
-    function buyerOwnsCustomer(customerId) {
-      return exists(/databases/$(database)/documents/customers/$(customerId)) &&
-        get(/databases/$(database)/documents/customers/$(customerId)).data.get('linkedUid', null) == request.auth.uid;
-    }
-
-    function buyerOrderSalesAllowed(customerId, salesId) {
-      return salesId == 'unassigned' ||
-        salesId == get(/databases/$(database)/documents/customers/$(customerId)).data.get('assignedSalesId', 'unassigned');
-    }
-
     function isValidBankSplitItem(item) {
       return item is map &&
         item.keys().hasAll(['bankId', 'bankName', 'bankAccount', 'bankHolder', 'amount']) &&
@@ -389,6 +379,41 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidOrderMessage(data, orderId, messageId) {
+      return data.keys().hasAll(['id', 'orderId', 'channel', 'text', 'senderUid', 'senderName', 'senderRole', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'orderId', 'channel', 'text', 'senderUid', 'senderName', 'senderRole', 'lat', 'lng', 'createdAt']) &&
+        data.id == messageId &&
+        data.orderId == orderId &&
+        data.channel in ['delivery', 'general'] &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 800 &&
+        data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100 &&
+        data.senderRole in ['admin', 'sales', 'pembeli', 'pengirim'] &&
+        (!('lat' in data) || data.lat == null || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
+        (!('lng' in data) || data.lng == null || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCourierLocation(data, orderId) {
+      return data.keys().hasAll(['orderId', 'senderId', 'senderName', 'salesId', 'lat', 'lng', 'note', 'destinationText', 'isSharing', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['orderId', 'senderId', 'senderName', 'buyerUid', 'salesId', 'lat', 'lng', 'accuracy', 'heading', 'speed', 'note', 'destinationText', 'isSharing', 'createdAt', 'updatedAt']) &&
+        data.orderId == orderId &&
+        data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100 &&
+        (!('buyerUid' in data) || data.buyerUid == null || (data.buyerUid is string && data.buyerUid.size() <= 128)) &&
+        data.salesId is string && data.salesId.size() >= 1 && data.salesId.size() <= 128 &&
+        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+        (!('accuracy' in data) || data.accuracy == null || (data.accuracy is number && data.accuracy >= 0 && data.accuracy <= 100000)) &&
+        (!('heading' in data) || data.heading == null || (data.heading is number && data.heading >= 0 && data.heading <= 360)) &&
+        (!('speed' in data) || data.speed == null || (data.speed is number && data.speed >= 0 && data.speed <= 200)) &&
+        data.note is string && data.note.size() <= 200 &&
+        data.destinationText is string && data.destinationText.size() <= 160 &&
+        data.isSharing is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // 4. Collections
 
     // Users (PII protected: owner or admin only)
@@ -647,11 +672,9 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().createdBy == request.auth.uid && (
           (isAdmin() &&
-            existsAfter(/databases/$(database)/documents/customers/$(incoming().customerId)) &&
             incoming().createdByRole == 'admin' &&
-            incoming().status == 'pending') ||
+            incoming().status in ['pending', 'processing']) ||
           (isSales() &&
-            existsAfter(/databases/$(database)/documents/customers/$(incoming().customerId)) &&
             incoming().createdByRole == 'sales' &&
             incoming().salesId == request.auth.uid &&
             incoming().status in ['pending', 'processing'] &&
@@ -660,17 +683,16 @@ service cloud.firestore {
             incoming().paidFromBalanceIdr == 0 &&
             incoming().hasSenderProof == false &&
             (!('senderProofId' in incoming()) || incoming().senderProofId == null)) ||
-          (isPembeli() &&
-            incoming().createdByRole == 'pembeli' &&
+          (incoming().createdByRole == 'pembeli' &&
             incoming().buyerUid == request.auth.uid &&
-            buyerOwnsCustomer(incoming().customerId) &&
-            buyerOrderSalesAllowed(incoming().customerId, incoming().salesId) &&
             incoming().status == 'pending' &&
             incoming().paymentStatus == 'unpaid' &&
             incoming().paidFromBalanceIdr == 0 &&
             incoming().hasSenderProof == false &&
             (!('senderId' in incoming()) || incoming().senderId == null) &&
-            (!('senderProofId' in incoming()) || incoming().senderProofId == null))
+            (!('senderProofId' in incoming()) || incoming().senderProofId == null) &&
+            exists(/databases/$(database)/documents/customers/$(incoming().customerId)) &&
+            get(/databases/$(database)/documents/customers/$(incoming().customerId)).data.linkedUid == request.auth.uid)
         );
       allow update: if isValidId(orderId) && isVerifiedUser() && isValidOrder(incoming(), orderId) &&
         incoming().updatedAt == request.time &&
@@ -705,6 +727,84 @@ service cloud.firestore {
               'isTermDeposit', 'termDepositAmountIdr', 'termDepositDueDate', 'termDepositNote', 'termDepositStatus',
               'updatedAt'
             ]))
+        );
+      allow delete: if false;
+
+      // Real-time order chat subcollection (delivery channel visible to courier; general channel private from courier)
+      match /messages/{messageId} {
+        allow get, list: if isValidId(orderId) && isVerifiedUser() &&
+          exists(/databases/$(database)/documents/orders/$(orderId)) && (
+            isAdmin() ||
+            get(/databases/$(database)/documents/orders/$(orderId)).data.buyerUid == request.auth.uid ||
+            get(/databases/$(database)/documents/orders/$(orderId)).data.salesId == request.auth.uid ||
+            (isSales() && get(/databases/$(database)/documents/orders/$(orderId)).data.salesId == 'unassigned') ||
+            (get(/databases/$(database)/documents/orders/$(orderId)).data.senderId == request.auth.uid &&
+              resource.data.channel == 'delivery')
+          );
+        allow create: if isValidId(orderId) && isValidId(messageId) && isVerifiedUser() &&
+          exists(/databases/$(database)/documents/orders/$(orderId)) &&
+          isValidOrderMessage(incoming(), orderId, messageId) &&
+          incoming().senderUid == request.auth.uid &&
+          incoming().createdAt == request.time && (
+            (isAdmin() && incoming().senderRole == 'admin') ||
+            (isSales() &&
+              incoming().senderRole == 'sales' &&
+              (get(/databases/$(database)/documents/orders/$(orderId)).data.salesId == request.auth.uid ||
+                get(/databases/$(database)/documents/orders/$(orderId)).data.salesId == 'unassigned')) ||
+            (isPengirim() &&
+              incoming().senderRole == 'pengirim' &&
+              incoming().channel == 'delivery' &&
+              get(/databases/$(database)/documents/orders/$(orderId)).data.senderId == request.auth.uid) ||
+            (incoming().senderRole == 'pembeli' &&
+              get(/databases/$(database)/documents/orders/$(orderId)).data.buyerUid == request.auth.uid)
+          );
+        allow update, delete: if false;
+      }
+    }
+
+    // Live courier GPS locations (scoped per active order; explicit revocable courier consent)
+    match /courierLocations/{orderId} {
+      allow get: if isValidId(orderId) && isVerifiedUser() && (
+        resource == null ||
+        isAdmin() ||
+        existing().senderId == request.auth.uid ||
+        existing().salesId == request.auth.uid ||
+        existing().buyerUid == request.auth.uid
+      );
+      allow list: if isAdmin() || (
+        isVerifiedUser() && (
+          resource.data.senderId == request.auth.uid ||
+          resource.data.salesId == request.auth.uid ||
+          resource.data.buyerUid == request.auth.uid
+        )
+      );
+      allow create: if isValidId(orderId) && isVerifiedUser() &&
+        exists(/databases/$(database)/documents/orders/$(orderId)) &&
+        isValidCourierLocation(incoming(), orderId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (isPengirim() &&
+            incoming().senderId == request.auth.uid &&
+            get(/databases/$(database)/documents/orders/$(orderId)).data.senderId == request.auth.uid &&
+            get(/databases/$(database)/documents/orders/$(orderId)).data.status in ['processing', 'sent'] &&
+            incoming().salesId == get(/databases/$(database)/documents/orders/$(orderId)).data.salesId &&
+            (
+              (!('buyerUid' in get(/databases/$(database)/documents/orders/$(orderId)).data) &&
+                (!('buyerUid' in incoming()) || incoming().buyerUid == null)) ||
+              incoming().buyerUid == get(/databases/$(database)/documents/orders/$(orderId)).data.buyerUid
+            ))
+        );
+      allow update: if isValidId(orderId) && isVerifiedUser() &&
+        isValidCourierLocation(incoming(), orderId) &&
+        incoming().orderId == existing().orderId &&
+        incoming().senderId == existing().senderId &&
+        incoming().salesId == existing().salesId &&
+        incoming().buyerUid == existing().buyerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (isPengirim() && existing().senderId == request.auth.uid)
         );
       allow delete: if false;
     }

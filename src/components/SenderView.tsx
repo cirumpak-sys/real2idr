@@ -8,6 +8,8 @@ import { extractFriendlyError } from '../firebase';
 import { useToast } from './ToastProvider';
 import { OrderCard } from './OrderCard';
 import { Modal, ProofViewerModal } from './Modal';
+import { OrderChatModal } from './OrderChatModal';
+import { LiveLocationModal } from './LiveLocationModal';
 
 interface SenderViewProps {
   user: UserProfile;
@@ -23,6 +25,8 @@ export function SenderView({ user, orders, businessName, supportPhone }: SenderV
   const [compressing, setCompressing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [viewProofOrder, setViewProofOrder] = useState<OrderRecord | null>(null);
+  const [chatOrder, setChatOrder] = useState<OrderRecord | null>(null);
+  const [mapOrder, setMapOrder] = useState<OrderRecord | null>(null);
 
   const activeTasks = orders.filter((o) => o.status === 'processing');
   const sentOrDone = orders.filter((o) => o.status === 'sent' || o.status === 'completed');
@@ -120,6 +124,8 @@ export function SenderView({ user, orders, businessName, supportPhone }: SenderV
                   setProof(null);
                   setUploadOrder(ord);
                 }}
+                onOpenChat={(ord) => setChatOrder(ord)}
+                onOpenLiveLocation={(ord) => setMapOrder(ord)}
               />
             ))}
           </div>
@@ -142,6 +148,8 @@ export function SenderView({ user, orders, businessName, supportPhone }: SenderV
                 businessName={businessName}
                 supportPhone={supportPhone}
                 onViewProof={(ord) => setViewProofOrder(ord)}
+                onOpenChat={(ord) => setChatOrder(ord)}
+                onOpenLiveLocation={(ord) => setMapOrder(ord)}
               />
             ))}
           </div>
@@ -223,6 +231,37 @@ export function SenderView({ user, orders, businessName, supportPhone }: SenderV
           title={`Bukti Penyerahan — ${viewProofOrder.id}`}
           meta={`Penerima: ${viewProofOrder.customerName}`}
           onClose={() => setViewProofOrder(null)}
+        />
+      )}
+
+      {chatOrder && (
+        <OrderChatModal
+          order={chatOrder}
+          user={user}
+          initialChannel="delivery"
+          onClose={() => setChatOrder(null)}
+          onOpenLiveLocation={
+            chatOrder.status === 'processing' || chatOrder.status === 'sent'
+              ? () => {
+                  const ord = chatOrder;
+                  setChatOrder(null);
+                  setMapOrder(ord);
+                }
+              : undefined
+          }
+        />
+      )}
+
+      {mapOrder && (
+        <LiveLocationModal
+          order={mapOrder}
+          user={user}
+          onClose={() => setMapOrder(null)}
+          onOpenChat={() => {
+            const ord = mapOrder;
+            setMapOrder(null);
+            setChatOrder(ord);
+          }}
         />
       )}
     </div>

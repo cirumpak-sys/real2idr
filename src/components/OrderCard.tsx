@@ -10,6 +10,7 @@ import {
   FileDown,
   MapPin,
   MessageCircle,
+  MessageSquare,
   Package,
   Pencil,
   Truck,
@@ -54,6 +55,8 @@ interface OrderCardProps {
   onUpdateTermDeposit?: (order: OrderRecord, input: TermDepositInput) => Promise<void>;
   onOpenSenderProofUpload?: (order: OrderRecord) => void;
   onViewProof?: (order: OrderRecord) => void;
+  onOpenChat?: (order: OrderRecord) => void;
+  onOpenLiveLocation?: (order: OrderRecord) => void;
   onOpenAddStaff?: (defaultRole: 'sales' | 'pengirim') => void;
   businessName?: string;
   supportPhone?: string;
@@ -140,6 +143,8 @@ export function OrderCard({
   onUpdateTermDeposit,
   onOpenSenderProofUpload,
   onViewProof,
+  onOpenChat,
+  onOpenLiveLocation,
   onOpenAddStaff,
   businessName,
   supportPhone,
@@ -350,6 +355,28 @@ export function OrderCard({
             >
               <Camera className="w-3.5 h-3.5" />
               Lihat Bukti Penyerahan
+            </button>
+          )}
+
+          {onOpenLiveLocation && (order.status === 'processing' || order.status === 'sent') && (
+            <button
+              type="button"
+              onClick={() => onOpenLiveLocation(order)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors whitespace-nowrap"
+            >
+              <MapPin className="w-3.5 h-3.5" />
+              Live Lokasi
+            </button>
+          )}
+
+          {onOpenChat && (
+            <button
+              type="button"
+              onClick={() => onOpenChat(order)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              Chat
             </button>
           )}
 
@@ -795,6 +822,28 @@ export function OrderCard({
 
       {/* Action Buttons */}
       <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
+        {onOpenChat && (
+          <button
+            type="button"
+            onClick={() => onOpenChat(order)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap"
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            Chat
+          </button>
+        )}
+
+        {onOpenLiveLocation && (order.senderId || role === 'admin') && order.status !== 'cancelled' && (
+          <button
+            type="button"
+            onClick={() => onOpenLiveLocation(order)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors whitespace-nowrap"
+          >
+            <MapPin className="w-3.5 h-3.5" />
+            Live Lokasi
+          </button>
+        )}
+
         {(role === 'admin' || role === 'sales') && buyerWa && (
           <a
             href={buyerWa}

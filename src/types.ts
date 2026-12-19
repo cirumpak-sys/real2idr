@@ -11,6 +11,7 @@ export type TxMethod = 'transfer' | 'ewallet' | 'cash' | 'saldo' | 'system';
 export type TxStatus = 'pending' | 'approved' | 'rejected';
 export type AuditCategory = 'auth' | 'order' | 'payment' | 'customer' | 'bank' | 'user' | 'settings';
 export type TermDepositStatus = 'none' | 'active' | 'partial' | 'settled';
+export type ChatChannel = 'delivery' | 'general';
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'cirumpak@gmail.com';
 
@@ -33,6 +34,8 @@ export const LIMITS = {
   MAX_KURS: 100_000,
   MAX_CASH_SAR: 500_000_000,
   MAX_COMMISSION: 25,
+  CHAT_MESSAGE_MAX: 800,
+  LOCATION_NOTE_MAX: 200,
 } as const;
 
 export const ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
@@ -268,4 +271,35 @@ export interface AuditLogRecord {
   byName: string;
   byRole: UserRole;
   createdAt?: Timestamp | null;
+}
+
+export interface OrderMessageRecord {
+  id: string;
+  orderId: string;
+  channel: ChatChannel;
+  text: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: UserRole;
+  lat?: number | null;
+  lng?: number | null;
+  createdAt?: Timestamp | null;
+}
+
+export interface CourierLocationRecord {
+  orderId: string;
+  senderId: string;
+  senderName: string;
+  buyerUid?: string | null;
+  salesId: string;
+  lat: number;
+  lng: number;
+  accuracy?: number | null;
+  heading?: number | null;
+  speed?: number | null;
+  note: string;
+  destinationText: string;
+  isSharing: boolean;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
 }

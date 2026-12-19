@@ -249,6 +249,47 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "action", "category", "details", "byUid", "byName", "byRole", "createdAt"]
+    },
+    "OrderMessage": {
+      "title": "OrderMessage",
+      "description": "Append-only real-time chat message scoped to an order. Delivery channel is visible to courier; general channel is private from courier.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channel": { "type": "string", "enum": ["delivery", "general"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "senderRole": { "type": "string", "enum": ["admin", "sales", "pembeli", "pengirim"] },
+        "lat": { "type": "number", "minimum": -90, "maximum": 90 },
+        "lng": { "type": "number", "minimum": -180, "maximum": 180 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderId", "channel", "text", "senderUid", "senderName", "senderRole", "createdAt"]
+    },
+    "CourierLocation": {
+      "title": "CourierLocation",
+      "description": "Live GPS location state for an active order courier, updated only with explicit revocable courier consent.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "buyerUid": { "type": "string", "maxLength": 128 },
+        "salesId": { "type": "string", "maxLength": 128 },
+        "lat": { "type": "number", "minimum": -90, "maximum": 90 },
+        "lng": { "type": "number", "minimum": -180, "maximum": 180 },
+        "accuracy": { "type": "number", "minimum": 0, "maximum": 100000 },
+        "heading": { "type": "number", "minimum": 0, "maximum": 360 },
+        "speed": { "type": "number", "minimum": 0, "maximum": 200 },
+        "note": { "type": "string", "maxLength": 200 },
+        "destinationText": { "type": "string", "maxLength": 160 },
+        "isSharing": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "senderId", "senderName", "salesId", "lat", "lng", "note", "destinationText", "isSharing", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -261,6 +302,8 @@
     "/settings/{settingId}": { "schema": { "$ref": "GlobalSettings" }, "description": "Global application settings (document id: global)." },
     "/publicConfig/{docId}": { "schema": { "$ref": "PublicContact" }, "description": "Public business contact config (document id: contact)." },
     "/orders/{orderId}": { "schema": { "$ref": "Order" }, "description": "IDR to SAR exchange orders." },
+    "/orders/{orderId}/messages/{messageId}": { "schema": { "$ref": "OrderMessage" }, "description": "Real-time order chat messages with courier-safe delivery channel." },
+    "/courierLocations/{orderId}": { "schema": { "$ref": "CourierLocation" }, "description": "Real-time courier GPS location per active delivery order." },
     "/transactions/{txId}": { "schema": { "$ref": "Transaction" }, "description": "Immutable financial transaction ledger." },
     "/proofs/{proofId}": { "schema": { "$ref": "ProofImage" }, "description": "Isolated proof image storage." },
     "/auditLogs/{logId}": { "schema": { "$ref": "AuditLog" }, "description": "Append-only operational and security audit log." }

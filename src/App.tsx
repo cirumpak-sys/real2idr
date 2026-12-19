@@ -25,6 +25,7 @@ import {
   ROLE_LABEL,
   type AuditLogRecord,
   type BankAccount,
+  type CourierLocationRecord,
   type CustomerRecord,
   type GlobalSettings,
   type OrderRecord,
@@ -66,8 +67,16 @@ function AppShell() {
   const [staffList, setStaffList] = useState<StaffDirectoryEntry[]>([]);
   const [staffInvites, setStaffInvites] = useState<StaffInviteRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [courierLocations, setCourierLocations] = useState<CourierLocationRecord[]>([]);
   const [settings, setSettings] = useState<GlobalSettings | null>(null);
   const [dataError, setDataError] = useState<string | null>(null);
+  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+
+  useEffect(() => {
+    const onQuota = () => setMapsQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
+  }, []);
 
   useEffect(() => {
     void testConnection();
@@ -90,6 +99,7 @@ function AppShell() {
         setStaffList([]);
         setStaffInvites([]);
         setAuditLogs([]);
+        setCourierLocations([]);
         setSettings(null);
         setAuthReady(true);
         return;
@@ -229,6 +239,13 @@ function AppShell() {
           query(collection(db, 'auditLogs'), limit(150)),
           (snap) => setAuditLogs(sortByCreatedDesc(snap.docs.map((d) => d.data() as AuditLogRecord))),
           onSnapError('auditLogs')
+        ),
+        onSnapshot(
+          query(collection(db, 'courierLocations'), limit(100)),
+          (snap) => setCourierLocations(snap.docs.map((d) => d.data() as CourierLocationRecord)),
+          (err) => {
+            console.error(err);
+          }
         )
       );
     } else if (role === 'sales') {
@@ -365,27 +382,49 @@ function AppShell() {
     );
   }
 
+  const mapsQuotaBanner = mapsQuotaExceeded ? (
+    <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+      <span>
+        Google Maps Platform quota reached. If you are the app owner, visit{' '}
+        <a
+          href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline font-semibold text-amber-950 hover:text-amber-800"
+        >
+          maps developer site
+        </a>{' '}
+        for instructions to update your account.
+      </span>
+    </div>
+  ) : null;
+
   if (profile.role === 'admin') {
     return (
-      <AdminDashboard
-        user={profile}
-        orders={orders}
-        customers={customers}
-        transactions={transactions}
-        banks={banks}
-        usersList={usersList}
-        staffList={staffList}
-        staffInvites={staffInvites}
-        auditLogs={auditLogs}
-        settings={settings}
-        onSignOut={handleSignOut}
-      />
+      <>
+        {mapsQuotaBanner}
+        <AdminDashboard
+          user={profile}
+          orders={orders}
+          customers={customers}
+          transactions={transactions}
+          banks={banks}
+          usersList={usersList}
+          staffList={staffList}
+          staffInvites={staffInvites}
+          auditLogs={auditLogs}
+          courierLocations={courierLocations}
+          settings={settings}
+          onSignOut={handleSignOut}
+        />
+      </>
     );
   }
 
   // Non-admin clean Top Bar Shell (Sales / Pembeli / Pengirim)
   return (
     <div className="min-h-dvh bg-slate-50 flex flex-col">
+      {mapsQuotaBanner}
       <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 sm:gap-8">
           <BrandLogo variant="header" />

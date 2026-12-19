@@ -45,6 +45,8 @@ import { OrderCard } from './OrderCard';
 import { TxTable } from './TxTable';
 import { ProofViewerModal } from './Modal';
 import { CashSarBanner } from './CashSarBanner';
+import { OrderChatModal } from './OrderChatModal';
+import { LiveLocationModal } from './LiveLocationModal';
 
 interface BuyerViewProps {
   user: UserProfile;
@@ -104,6 +106,8 @@ export function BuyerView({
 
   const [viewProofOrder, setViewProofOrder] = useState<OrderRecord | null>(null);
   const [viewProofTx, setViewProofTx] = useState<TransactionRecord | null>(null);
+  const [chatOrder, setChatOrder] = useState<OrderRecord | null>(null);
+  const [mapOrder, setMapOrder] = useState<OrderRecord | null>(null);
 
   const activeBanks = banks.filter((b) => b.active);
   const selectedBankList = activeBanks.filter((b) => selectedBanks.includes(b.id));
@@ -910,6 +914,8 @@ export function BuyerView({
                 businessName={businessName}
                 supportPhone={supportPhone}
                 onViewProof={(ord) => setViewProofOrder(ord)}
+                onOpenChat={(ord) => setChatOrder(ord)}
+                onOpenLiveLocation={(ord) => setMapOrder(ord)}
               />
             ))}
           </div>
@@ -951,6 +957,36 @@ export function BuyerView({
           />
         );
       })()}
+      {chatOrder && (
+        <OrderChatModal
+          order={chatOrder}
+          user={user}
+          initialChannel="delivery"
+          onClose={() => setChatOrder(null)}
+          onOpenLiveLocation={
+            chatOrder.senderId
+              ? () => {
+                  const ord = chatOrder;
+                  setChatOrder(null);
+                  setMapOrder(ord);
+                }
+              : undefined
+          }
+        />
+      )}
+
+      {mapOrder && (
+        <LiveLocationModal
+          order={mapOrder}
+          user={user}
+          onClose={() => setMapOrder(null)}
+          onOpenChat={() => {
+            const ord = mapOrder;
+            setMapOrder(null);
+            setChatOrder(ord);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -22,6 +22,7 @@ import {
   type AuditCategory,
   type BankAccount,
   type BankSplitEntry,
+  type ChatChannel,
   type CurrencyCode,
   type CustomerRecord,
   type GlobalSettings,
@@ -466,6 +467,7 @@ export async function createOrderWithAutoCustomer(
   const nominal = Number(input.nominal);
   const kurs = Number(input.kurs);
   const date = clip(input.date || todayStr(), 40);
+  const safeDate = date.length >= 3 ? date : todayStr();
 
   if (!customerName) throw new Error('Nama pembeli wajib diisi.');
   if (!isValidNormalizedPhone(buyerPhone)) {
@@ -479,19 +481,24 @@ export async function createOrderWithAutoCustomer(
   }
 
   const { idr: equivalentIdr, sar: equivalentSar } = computeEquivalent(nominal, input.currency, kurs);
-  if (equivalentIdr <= 0 || equivalentSar <= 0) {
-    throw new Error('Kalkulasi nilai tukar tidak valid.');
+  if (
+    equivalentIdr <= 0 ||
+    equivalentIdr > LIMITS.MAX_AMOUNT_IDR ||
+    equivalentSar <= 0 ||
+    equivalentSar > 50_000_000
+  ) {
+    throw new Error('Kalkulasi nilai tukar di luar batas sistem.');
   }
 
-  let salesId = actor.uid;
-  let salesName = actor.name;
-  let salesPhone = actor.phone || '';
+  let salesId = clip(actor.uid, 128);
+  let salesName = clip(actor.name || 'Admin', LIMITS.NAME_MAX);
+  let salesPhone = clip(actor.phone || '', 20);
   if (actor.role === 'admin' && input.salesId) {
     const foundSales = staffList.find((s) => s.uid === input.salesId && (s.role === 'sales' || s.role === 'admin'));
     if (foundSales) {
-      salesId = foundSales.uid;
-      salesName = foundSales.name;
-      salesPhone = foundSales.phone || '';
+      salesId = clip(foundSales.uid, 128);
+      salesName = clip(foundSales.name || 'PIC / Agen', LIMITS.NAME_MAX);
+      salesPhone = clip(foundSales.phone || '', 20);
     }
   }
 
@@ -501,9 +508,9 @@ export async function createOrderWithAutoCustomer(
   if ((actor.role === 'admin' || actor.role === 'sales') && input.senderId) {
     const foundSender = staffList.find((s) => s.uid === input.senderId && s.role === 'pengirim' && s.active);
     if (foundSender) {
-      senderId = foundSender.uid;
-      senderName = foundSender.name;
-      senderPhone = foundSender.phone || '';
+      senderId = clip(foundSender.uid, 128);
+      senderName = clip(foundSender.name || 'Pengirim', LIMITS.NAME_MAX);
+      senderPhone = clip(foundSender.phone || '', 20);
     }
   }
 
@@ -513,9 +520,11 @@ export async function createOrderWithAutoCustomer(
   const orderRef = doc(db, 'orders', orderId);
 
   const shouldDeduct = actor.role === 'admin' && Boolean(input.deductBalance);
+  let failingPath = `orders/${orderId}`;
 
   try {
     const result = await runTransaction(db, async (trx) => {
+      failingPath = `customers/${buyerPhone}`;
       const custSnap = await trx.get(customerRef);
       let customerAutoCreated = false;
       let buyerUid: string | null = null;
@@ -594,17 +603,18 @@ export async function createOrderWithAutoCustomer(
           trx.update(customerRef, {
             name: customerName,
             ...(buyerEmailRaw ? { email: buyerEmailRaw } : {}),
-            totalOrders: Number(custData.totalOrders || 0) + 1,
-            totalVolumeIdr: Number(custData.totalVolumeIdr || 0) + equivalentIdr,
+            totalOrders: Math.max(0, Number(custData.totalOrders || 0)) + 1,
+            totalVolumeIdr: Math.max(0, Number(custData.totalVolumeIdr || 0)) + equivalentIdr,
             lastOrderAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
         }
       }
 
+      failingPath = `orders/${orderId}`;
       trx.set(orderRef, {
         id: orderId,
-        date,
+        date: safeDate,
         customerId: buyerPhone,
         customerName,
         buyerUid,
@@ -627,14 +637,16 @@ export async function createOrderWithAutoCustomer(
         senderName,
         senderPhone,
         keterangan: clip(input.keterangan, LIMITS.KETERANGAN_MAX),
-        status: actor.role === 'sales' && senderId ? 'processing' : 'pending',
+        status: senderId ? 'processing' : 'pending',
         hasSenderProof: false,
         senderProofId: null,
         senderProofAt: null,
         createdBy: actor.uid,
         createdByRole: actor.role,
         isTermDeposit: Boolean(input.isTermDeposit),
-        termDepositAmountIdr: input.isTermDeposit ? Math.max(0, Math.round(Number(input.termDepositAmountIdr || 0))) : 0,
+        termDepositAmountIdr: input.isTermDeposit
+          ? Math.min(LIMITS.MAX_AMOUNT_IDR, Math.max(0, Math.round(Number(input.termDepositAmountIdr || 0))))
+          : 0,
         termDepositDueDate: input.isTermDeposit && input.termDepositDueDate ? clip(input.termDepositDueDate, 20) : null,
         termDepositNote: input.isTermDeposit && input.termDepositNote ? clip(input.termDepositNote, 300) : null,
         termDepositStatus: input.isTermDeposit ? (input.termDepositStatus || 'active') : 'none',
@@ -683,7 +695,7 @@ export async function createOrderWithAutoCustomer(
     );
     return { ...result, buyerInviteCreated };
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `orders/${orderId}`);
+    handleFirestoreError(error, OperationType.WRITE, failingPath);
   }
 }
 
@@ -1069,8 +1081,13 @@ export async function createOrderByBuyer(
   }
 
   const { idr: equivalentIdr, sar: equivalentSar } = computeEquivalent(nominal, input.currency, kurs);
-  if (equivalentIdr <= 0 || equivalentSar <= 0) {
-    throw new Error('Kalkulasi nilai tukar tidak valid.');
+  if (
+    equivalentIdr <= 0 ||
+    equivalentIdr > LIMITS.MAX_AMOUNT_IDR ||
+    equivalentSar <= 0 ||
+    equivalentSar > 50_000_000
+  ) {
+    throw new Error('Kalkulasi nilai tukar di luar batas sistem.');
   }
 
   const orderId = makeId('ORD');
@@ -1079,7 +1096,9 @@ export async function createOrderByBuyer(
   const safeCustomerName = clip(customer.name || buyer.name || 'Pembeli', LIMITS.NAME_MAX);
 
   const isTerm = Boolean(input.isTermDeposit);
-  const dpAmount = isTerm ? Math.max(0, Math.round(Number(input.termDepositAmountIdr || 0))) : 0;
+  const dpAmount = isTerm
+    ? Math.min(LIMITS.MAX_AMOUNT_IDR, Math.max(0, Math.round(Number(input.termDepositAmountIdr || 0))))
+    : 0;
 
   try {
     await setDoc(doc(db, 'orders', orderId), {
@@ -2436,3 +2455,173 @@ export async function updateCashSarAndRate(
   }
 }
 
+export interface SendOrderMessageInput {
+  channel: ChatChannel;
+  text: string;
+  lat?: number | null;
+  lng?: number | null;
+}
+
+/**
+ * Appends a real-time chat message to `orders/{orderId}/messages/{messageId}`.
+ * Delivery channel is shared with the assigned courier; general channel is private from courier.
+ */
+export async function sendOrderMessage(
+  actor: UserProfile,
+  order: OrderRecord,
+  input: SendOrderMessageInput
+): Promise<string> {
+  const cleanText = clip(input.text, LIMITS.CHAT_MESSAGE_MAX);
+  if (!cleanText) {
+    throw new Error('Pesan tidak boleh kosong.');
+  }
+  const channel: ChatChannel = actor.role === 'pengirim' ? 'delivery' : input.channel;
+  const hasValidCoords =
+    typeof input.lat === 'number' &&
+    typeof input.lng === 'number' &&
+    Number.isFinite(input.lat) &&
+    Number.isFinite(input.lng) &&
+    input.lat >= -90 &&
+    input.lat <= 90 &&
+    input.lng >= -180 &&
+    input.lng <= 180;
+
+  const messageId = makeId('MSG');
+  const payload = {
+    id: messageId,
+    orderId: order.id,
+    channel,
+    text: cleanText,
+    senderUid: actor.uid,
+    senderName: clip(actor.name || 'Pengguna', LIMITS.NAME_MAX),
+    senderRole: actor.role,
+    lat: hasValidCoords ? Number(input.lat!.toFixed(6)) : null,
+    lng: hasValidCoords ? Number(input.lng!.toFixed(6)) : null,
+    createdAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'orders', order.id, 'messages', messageId), payload);
+    return messageId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `orders/${order.id}/messages/${messageId}`);
+  }
+}
+
+export interface CourierLocationUpdateInput {
+  lat: number;
+  lng: number;
+  accuracy?: number | null;
+  heading?: number | null;
+  speed?: number | null;
+  note?: string;
+  isSharing: boolean;
+}
+
+/**
+ * Publishes or updates the courier's live GPS location for a single active order.
+ * Only called after explicit user consent via the Start Live Location button.
+ */
+export async function upsertCourierLocation(
+  actor: UserProfile,
+  order: OrderRecord,
+  input: CourierLocationUpdateInput
+): Promise<void> {
+  if (actor.role !== 'pengirim' && actor.role !== 'admin') {
+    throw new Error('Hanya Pengirim (Kurir) yang ditugaskan atau Admin yang dapat memperbarui lokasi.');
+  }
+  if (actor.role === 'pengirim' && order.senderId !== actor.uid) {
+    throw new Error('Pesanan ini tidak ditugaskan kepada Anda.');
+  }
+  if (
+    !Number.isFinite(input.lat) ||
+    !Number.isFinite(input.lng) ||
+    input.lat < -90 ||
+    input.lat > 90 ||
+    input.lng < -180 ||
+    input.lng > 180
+  ) {
+    throw new Error('Koordinat GPS tidak valid.');
+  }
+
+  const locRef = doc(db, 'courierLocations', order.id);
+  const safeAccuracy =
+    typeof input.accuracy === 'number' && Number.isFinite(input.accuracy) && input.accuracy >= 0
+      ? Math.min(100000, Math.round(input.accuracy))
+      : null;
+  const safeHeading =
+    typeof input.heading === 'number' && Number.isFinite(input.heading) && input.heading >= 0 && input.heading <= 360
+      ? Number(input.heading.toFixed(1))
+      : null;
+  const safeSpeed =
+    typeof input.speed === 'number' && Number.isFinite(input.speed) && input.speed >= 0
+      ? Math.min(200, Number(input.speed.toFixed(2)))
+      : null;
+  const safeNote = clip(input.note || (input.isSharing ? 'Sedang dalam perjalanan pengantaran' : 'Berbagi lokasi dihentikan'), LIMITS.LOCATION_NOTE_MAX);
+
+  try {
+    const existing = await getDoc(locRef);
+    if (existing.exists()) {
+      await updateDoc(locRef, {
+        senderName: clip(actor.name || order.senderName || 'Pengirim', LIMITS.NAME_MAX),
+        lat: Number(input.lat.toFixed(6)),
+        lng: Number(input.lng.toFixed(6)),
+        accuracy: safeAccuracy,
+        heading: safeHeading,
+        speed: safeSpeed,
+        note: safeNote,
+        destinationText: clip(order.tujuan || '', LIMITS.TUJUAN_MAX),
+        isSharing: Boolean(input.isSharing),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(locRef, {
+        orderId: order.id,
+        senderId: actor.role === 'pengirim' ? actor.uid : (order.senderId || actor.uid),
+        senderName: clip(
+          actor.role === 'pengirim' ? actor.name : (order.senderName || actor.name || 'Pengirim'),
+          LIMITS.NAME_MAX
+        ),
+        buyerUid: order.buyerUid || null,
+        salesId: order.salesId || 'unassigned',
+        lat: Number(input.lat.toFixed(6)),
+        lng: Number(input.lng.toFixed(6)),
+        accuracy: safeAccuracy,
+        heading: safeHeading,
+        speed: safeSpeed,
+        note: safeNote,
+        destinationText: clip(order.tujuan || '', LIMITS.TUJUAN_MAX),
+        isSharing: Boolean(input.isSharing),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `courierLocations/${order.id}`);
+  }
+}
+
+export async function stopCourierLocationSharing(
+  actor: UserProfile,
+  order: OrderRecord,
+  note = 'Berbagi lokasi dihentikan oleh kurir'
+): Promise<void> {
+  if (actor.role !== 'pengirim' && actor.role !== 'admin') {
+    throw new Error('Hanya Pengirim (Kurir) yang ditugaskan atau Admin yang dapat menghentikan lokasi.');
+  }
+  if (actor.role === 'pengirim' && order.senderId !== actor.uid) {
+    throw new Error('Pesanan ini tidak ditugaskan kepada Anda.');
+  }
+  const locRef = doc(db, 'courierLocations', order.id);
+  try {
+    const snap = await getDoc(locRef);
+    if (!snap.exists()) return;
+    await updateDoc(locRef, {
+      isSharing: false,
+      note: clip(note, LIMITS.LOCATION_NOTE_MAX),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `courierLocations/${order.id}`);
+  }
+}
