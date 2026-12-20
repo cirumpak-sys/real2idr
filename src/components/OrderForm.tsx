@@ -27,6 +27,7 @@ interface OrderFormProps {
   customers: CustomerRecord[];
   staffList: StaffDirectoryEntry[];
   defaultKurs: number;
+  costKurs?: number | null;
   onCreated?: () => void;
   onOpenAddStaff?: (defaultRole: 'sales' | 'pengirim') => void;
 }
@@ -36,6 +37,7 @@ export function OrderForm({
   customers,
   staffList,
   defaultKurs,
+  costKurs = null,
   onCreated,
   onOpenAddStaff,
 }: OrderFormProps) {
@@ -129,6 +131,7 @@ export function OrderForm({
           nominal: Number(nominal),
           currency,
           kurs: Number(kurs),
+          costKurs: typeof costKurs === 'number' && costKurs >= LIMITS.MIN_KURS ? costKurs : null,
           tujuan,
           reservasi,
           ongkir,

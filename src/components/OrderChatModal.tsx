@@ -36,6 +36,7 @@ const ROLE_BADGE: Record<UserProfile['role'], string> = {
   sales: 'bg-blue-100 text-blue-800',
   pembeli: 'bg-emerald-100 text-emerald-800',
   pengirim: 'bg-amber-100 text-amber-800',
+  investor: 'bg-indigo-100 text-indigo-800',
 };
 
 const QUICK_REPLIES: Record<UserProfile['role'], string[]> = {
@@ -58,6 +59,10 @@ const QUICK_REPLIES: Record<UserProfile['role'], string[]> = {
     'Pesanan sudah diverifikasi, silakan lanjutkan pengiriman.',
     'Mohon kurir segera menuju titik pengantaran.',
     'Terima kasih atas konfirmasinya.',
+  ],
+  investor: [
+    'Mohon update ringkasan transaksi hari ini.',
+    'Terima kasih atas laporannya.',
   ],
 };
 

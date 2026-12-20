@@ -83,6 +83,7 @@ import {
 } from '../lib/pdf';
 import { BrandLogo } from './BrandLogo';
 import { PWAInstallButton } from './PWAInstallButton';
+import { GuidePdfButton } from './GuidePdfButton';
 import { OrderChatModal } from './OrderChatModal';
 import { AdminLiveFleetPanel, LiveLocationModal } from './LiveLocationModal';
 
@@ -181,6 +182,8 @@ export function AdminDashboard({
   const [editPhone, setEditPhone] = useState('');
   const [editRole, setEditRole] = useState<UserRole>('pembeli');
   const [editActive, setEditActive] = useState(true);
+  const [editInvCapital, setEditInvCapital] = useState('');
+  const [editInvShare, setEditInvShare] = useState('');
   const [savingUser, setSavingUser] = useState(false);
 
   const [linkingUser, setLinkingUser] = useState<UserProfile | null>(null);
@@ -200,17 +203,20 @@ export function AdminDashboard({
   } | null>(null);
   const [savingBank, setSavingBank] = useState(false);
 
-  // Add / Invite Admin, PIC/Agen, Sender, or Buyer modal
+  // Add / Invite Admin, PIC/Agen, Sender, Buyer, or Investor modal
   const [showAddStaff, setShowAddStaff] = useState(false);
-  const [staffRoleInput, setStaffRoleInput] = useState<'admin' | 'sales' | 'pengirim' | 'pembeli'>('sales');
+  const [staffRoleInput, setStaffRoleInput] = useState<'admin' | 'sales' | 'pengirim' | 'pembeli' | 'investor'>('sales');
   const [staffNameInput, setStaffNameInput] = useState('');
   const [staffEmailInput, setStaffEmailInput] = useState('');
   const [staffPhoneInput, setStaffPhoneInput] = useState('');
+  const [staffInvCapital, setStaffInvCapital] = useState('');
+  const [staffInvShare, setStaffInvShare] = useState('');
   const [savingStaff, setSavingStaff] = useState(false);
 
   // Global settings form
   const [bizName, setBizName] = useState(settings?.businessName || 'Hamra Exchange');
   const [defaultKurs, setDefaultKurs] = useState(String(settings?.defaultKurs ?? 4865));
+  const [costKurs, setCostKurs] = useState(settings?.costKurs ? String(settings.costKurs) : '');
   const [commEnabled, setCommEnabled] = useState(Boolean(settings?.commissionEnabled));
   const [commRate, setCommRate] = useState(String(settings?.commissionRate ?? 1));
   const [supportPhoneInput, setSupportPhoneInput] = useState(settings?.supportPhone || '');
@@ -229,6 +235,7 @@ export function AdminDashboard({
     if (!settings) return;
     setBizName(settings.businessName);
     setDefaultKurs(String(settings.defaultKurs));
+    setCostKurs(settings.costKurs ? String(settings.costKurs) : '');
     setCommEnabled(Boolean(settings.commissionEnabled));
     setCommRate(String(settings.commissionRate));
     setSupportPhoneInput(settings.supportPhone || '');
@@ -537,6 +544,10 @@ export function AdminDashboard({
     setEditPhone(u.phone || '');
     setEditRole(u.role);
     setEditActive(u.active);
+    setEditInvCapital(u.investorCapitalIdr ? String(u.investorCapitalIdr) : '');
+    setEditInvShare(
+      typeof u.investorSharePercent === 'number' ? String(u.investorSharePercent) : ''
+    );
   };
 
   const handleSaveUser = async (e: FormEvent) => {
@@ -549,6 +560,8 @@ export function AdminDashboard({
         phone: editPhone,
         role: editRole,
         active: editActive,
+        investorCapitalIdr: editRole === 'investor' ? Number(editInvCapital || 0) : null,
+        investorSharePercent: editRole === 'investor' ? Number(editInvShare || 0) : null,
       });
       notify('Hak akses pengguna berhasil diperbarui.', 'success');
       setEditingUser(null);
@@ -559,11 +572,15 @@ export function AdminDashboard({
     }
   };
 
-  const openAddStaffModal = (defaultRole: 'admin' | 'sales' | 'pengirim' | 'pembeli' = 'sales') => {
+  const openAddStaffModal = (
+    defaultRole: 'admin' | 'sales' | 'pengirim' | 'pembeli' | 'investor' = 'sales'
+  ) => {
     setStaffRoleInput(defaultRole);
     setStaffNameInput('');
     setStaffEmailInput('');
     setStaffPhoneInput('');
+    setStaffInvCapital('');
+    setStaffInvShare('');
     setShowAddStaff(true);
   };
 
@@ -579,6 +596,8 @@ export function AdminDashboard({
           email: staffEmailInput,
           phone: staffPhoneInput,
           role: staffRoleInput,
+          investorCapitalIdr: staffRoleInput === 'investor' ? Number(staffInvCapital || 0) : null,
+          investorSharePercent: staffRoleInput === 'investor' ? Number(staffInvShare || 0) : null,
         },
         usersList
       );
@@ -599,6 +618,8 @@ export function AdminDashboard({
       setStaffNameInput('');
       setStaffEmailInput('');
       setStaffPhoneInput('');
+      setStaffInvCapital('');
+      setStaffInvShare('');
     } catch (err) {
       notify(extractFriendlyError(err), 'error');
     } finally {
@@ -699,6 +720,7 @@ export function AdminDashboard({
       await saveGlobalSettings(user, {
         businessName: bizName,
         defaultKurs: Number(defaultKurs),
+        costKurs: costKurs.trim() ? Number(costKurs) : null,
         commissionEnabled: commEnabled,
         commissionRate: Number(commRate),
         supportPhone: supportPhoneInput,
@@ -891,6 +913,7 @@ export function AdminDashboard({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <GuidePdfButton businessName={businessLabel} compact />
             <PWAInstallButton compact />
             {tab !== 'orders' && (
               <button
@@ -1056,6 +1079,7 @@ export function AdminDashboard({
                   customers={customers}
                   staffList={staffList}
                   defaultKurs={settings?.defaultKurs ?? 4865}
+                  costKurs={typeof settings?.costKurs === 'number' ? settings.costKurs : null}
                   onOpenAddStaff={openAddStaffModal}
                 />
               </section>
@@ -1899,7 +1923,7 @@ export function AdminDashboard({
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg overflow-x-auto max-w-full">
-                  {(['all', 'pembeli', 'sales', 'pengirim', 'admin'] as const).map((r) => (
+                  {(['all', 'pembeli', 'sales', 'pengirim', 'investor', 'admin'] as const).map((r) => (
                     <button
                       key={r}
                       type="button"
@@ -2310,7 +2334,7 @@ export function AdminDashboard({
                       />
                     </label>
                     <label className="block space-y-1.5 min-w-0">
-                      <span className="block text-xs font-medium text-slate-600">Kurs Default (IDR / SAR)</span>
+                      <span className="block text-xs font-medium text-slate-600">Kurs Jual Default (IDR / SAR)</span>
                       <input
                         type="number"
                         inputMode="numeric"
@@ -2324,6 +2348,25 @@ export function AdminDashboard({
                       />
                     </label>
                     <label className="block space-y-1.5 min-w-0">
+                      <span className="block text-xs font-medium text-slate-600">
+                        Kurs Modal / Beli (IDR / SAR — untuk Investor)
+                      </span>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min={LIMITS.MIN_KURS}
+                        max={LIMITS.MAX_KURS}
+                        step="1"
+                        value={costKurs}
+                        onChange={(e) => setCostKurs(e.target.value)}
+                        placeholder="Contoh: 4800"
+                        className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                      />
+                      <span className="block text-[11px] text-slate-500">
+                        Selisih Kurs Jual − Kurs Modal dihitung real-time sebagai margin di halaman Investor.
+                      </span>
+                    </label>
+                    <label className="block space-y-1.5 min-w-0 sm:col-span-2">
                       <span className="block text-xs font-medium text-slate-600">
                         Komisi PIC / Agen (%) {commEnabled ? '' : '(Nonaktif)'}
                       </span>
@@ -2566,9 +2609,41 @@ export function AdminDashboard({
                 <option value="pembeli">Pembeli</option>
                 <option value="sales">PIC / Agen</option>
                 <option value="pengirim">Pengirim / Kurir</option>
+                <option value="investor">Investor</option>
                 <option value="admin">Admin</option>
               </select>
             </label>
+            {editRole === 'investor' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-indigo-50/70 border border-indigo-200">
+                <label className="block space-y-1">
+                  <span className="block text-xs font-medium text-indigo-950">Modal Investasi (IDR)</span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min="0"
+                    step="1"
+                    value={editInvCapital}
+                    onChange={(e) => setEditInvCapital(e.target.value)}
+                    placeholder="Contoh: 50000000"
+                    className="w-full h-9 px-3 rounded-lg bg-white border border-indigo-200 text-xs font-mono tabular-nums focus:outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/15"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="block text-xs font-medium text-indigo-950">Porsi Bagi Hasil (%)</span>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    max="100"
+                    step="0.5"
+                    value={editInvShare}
+                    onChange={(e) => setEditInvShare(e.target.value)}
+                    placeholder="Contoh: 30"
+                    className="w-full h-9 px-3 rounded-lg bg-white border border-indigo-200 text-xs font-mono tabular-nums focus:outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/15"
+                  />
+                </label>
+              </div>
+            )}
             <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
@@ -2722,17 +2797,25 @@ export function AdminDashboard({
           maxWidthClass="max-w-md"
         >
           <form onSubmit={handleSaveStaff} className="space-y-4">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-slate-100 rounded-lg">
-              {(['admin', 'sales', 'pengirim', 'pembeli'] as const).map((r) => (
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-1 p-1 bg-slate-100 rounded-lg">
+              {(['admin', 'sales', 'pengirim', 'investor', 'pembeli'] as const).map((r) => (
                 <button
                   key={r}
                   type="button"
                   onClick={() => setStaffRoleInput(r)}
-                  className={`py-2 text-xs font-semibold rounded-md transition-colors ${
+                  className={`py-2 text-[11px] font-semibold rounded-md transition-colors ${
                     staffRoleInput === r ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {r === 'admin' ? 'Admin' : r === 'sales' ? 'PIC / Agen' : r === 'pengirim' ? 'Pengirim' : 'Pembeli'}
+                  {r === 'admin'
+                    ? 'Admin'
+                    : r === 'sales'
+                      ? 'PIC/Agen'
+                      : r === 'pengirim'
+                        ? 'Pengirim'
+                        : r === 'investor'
+                          ? 'Investor'
+                          : 'Pembeli'}
                 </button>
               ))}
             </div>
@@ -2750,7 +2833,9 @@ export function AdminDashboard({
                       ? 'Contoh: Budi Santoso'
                       : staffRoleInput === 'pengirim'
                         ? 'Contoh: Hasan Kurir'
-                        : 'Contoh: Ahmad Ufuq'
+                        : staffRoleInput === 'investor'
+                          ? 'Contoh: H. Abdullah'
+                          : 'Contoh: Ahmad Ufuq'
                 }
                 maxLength={LIMITS.NAME_MAX}
                 required
@@ -2800,6 +2885,38 @@ export function AdminDashboard({
                 </span>
               )}
             </label>
+
+            {staffRoleInput === 'investor' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-indigo-50/70 border border-indigo-200">
+                <label className="block space-y-1">
+                  <span className="block text-xs font-medium text-indigo-950">Modal Investasi (IDR)</span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min="0"
+                    step="1"
+                    value={staffInvCapital}
+                    onChange={(e) => setStaffInvCapital(e.target.value)}
+                    placeholder="Contoh: 50000000"
+                    className="w-full h-9 px-3 rounded-lg bg-white border border-indigo-200 text-xs font-mono tabular-nums focus:outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/15"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="block text-xs font-medium text-indigo-950">Porsi Bagi Hasil (%)</span>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    max="100"
+                    step="0.5"
+                    value={staffInvShare}
+                    onChange={(e) => setStaffInvShare(e.target.value)}
+                    placeholder="Contoh: 30"
+                    className="w-full h-9 px-3 rounded-lg bg-white border border-indigo-200 text-xs font-mono tabular-nums focus:outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-600/15"
+                  />
+                </label>
+              </div>
+            )}
 
             <div className="flex justify-end gap-2 pt-1">
               <button

@@ -134,14 +134,24 @@ export function buildCashSarUpdateMessage(
 
 export function buildAdminOrderNotification(o: OrderRecord): string {
   const eqText = o.currency === 'SAR' ? fmtIDR(o.equivalentIdr) : fmtSAR(o.equivalentSar);
+  const recipientLine =
+    o.recipientName && o.recipientName !== o.customerName
+      ? `Penerima: ${o.recipientName}${o.recipientPhone ? ` (${o.recipientPhone})` : ''}`
+      : null;
+  const mapsLine =
+    o.destinationMapsUrl || (typeof o.destinationLat === 'number' && typeof o.destinationLng === 'number')
+      ? `Titik Maps: ${o.destinationMapsUrl || `https://www.google.com/maps/search/?api=1&query=${o.destinationLat},${o.destinationLng}`}`
+      : null;
   return [
     'LAPORAN PESANAN (PIC / AGEN)',
     `No. Order: ${o.id}`,
     `TGL: ${o.date}`,
     `Pembeli: ${o.customerName} (${o.buyerPhone})`,
+    ...(recipientLine ? [recipientLine] : []),
     `Nominal: ${fmtNum(o.nominal)} ${o.currency} (≈ ${eqText})`,
     `Kurs: ${fmtNum(o.kurs)} / SAR`,
     `Tujuan: ${o.tujuan || '-'}`,
+    ...(mapsLine ? [mapsLine] : []),
     `Status Transfer: ${o.statusTransfer}`,
     `PIC / Agen: ${o.salesName}`,
     `Keterangan: ${o.keterangan || '-'}`,
@@ -158,13 +168,23 @@ export function buildBuyerMessage(o: OrderRecord): string {
       : o.paymentStatus === 'refunded'
         ? 'Saldo Dikembalikan (Refund)'
         : 'Menunggu Pembayaran';
+  const recipientLine =
+    o.recipientName && o.recipientName !== o.customerName
+      ? `Penerima: ${o.recipientName}${o.recipientPhone ? ` (${o.recipientPhone})` : ''}`
+      : null;
+  const mapsLine =
+    o.destinationMapsUrl || (typeof o.destinationLat === 'number' && typeof o.destinationLng === 'number')
+      ? `Titik Maps: ${o.destinationMapsUrl || `https://www.google.com/maps/search/?api=1&query=${o.destinationLat},${o.destinationLng}`}`
+      : null;
   return [
     'BISMILLAH',
     `No. Order: ${o.id}`,
     `TGL: ${o.date}`,
     `Customer: ${o.customerName}`,
+    ...(recipientLine ? [recipientLine] : []),
     `Nominal: ${fmtNum(o.nominal)} ${o.currency} (≈ ${eqText})`,
     `Tujuan: ${o.tujuan || '-'}`,
+    ...(mapsLine ? [mapsLine] : []),
     `Reservasi: ${o.reservasi || '-'}`,
     `Kurs: ${fmtNum(o.kurs)} / SAR`,
     `Ongkir: ${o.ongkir || '-'}`,
@@ -193,13 +213,20 @@ export function buildBuyerReply(o: OrderRecord): string {
 }
 
 export function buildSenderMessage(o: OrderRecord): string {
+  const recipientName = o.recipientName || o.customerName;
+  const recipientPhone = o.recipientPhone || o.buyerPhone;
+  const mapsLine =
+    o.destinationMapsUrl || (typeof o.destinationLat === 'number' && typeof o.destinationLng === 'number')
+      ? `Titik Maps: ${o.destinationMapsUrl || `https://www.google.com/maps/dir/?api=1&destination=${o.destinationLat},${o.destinationLng}`}`
+      : null;
   return [
     'TUGAS PENGIRIMAN',
     `No. Order: ${o.id}`,
     `TGL: ${o.date}`,
-    `Penerima: ${o.customerName}`,
+    `Penerima: ${recipientName}${recipientPhone ? ` (${recipientPhone})` : ''}`,
     `Jumlah Pesanan: ${fmtNum(o.nominal)} ${o.currency}`,
     `Tempat Pengantaran: ${o.tujuan || '-'}`,
+    ...(mapsLine ? [mapsLine] : []),
     ...(o.reservasi ? [`Reservasi: ${o.reservasi}`] : []),
     ...(o.ongkir ? [`Ongkir: ${o.ongkir}`] : []),
     ...(o.keterangan ? [`Catatan: ${o.keterangan}`] : []),
@@ -209,11 +236,12 @@ export function buildSenderMessage(o: OrderRecord): string {
 }
 
 export function buildSenderReply(o: OrderRecord): string {
+  const recipientName = o.recipientName || o.customerName;
   return [
     'KONFIRMASI PENGIRIMAN',
     `No. Order: ${o.id}`,
     `TGL: ${o.date}`,
-    `Penerima: ${o.customerName}`,
+    `Penerima: ${recipientName}`,
     `Nominal: ${fmtNum(o.nominal)} ${o.currency}`,
     `Tujuan: ${o.tujuan || '-'}`,
     '-------------',

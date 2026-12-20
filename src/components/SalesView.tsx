@@ -312,7 +312,13 @@ export function SalesView({ user, orders, customers, staffList, buyerInvites, se
             Pilih pengirim sesuai ketersediaan Cash SAR, atau aktifkan sistem Deposit Berjangka sesuai kesepakatan dengan pembeli.
           </p>
         </div>
-        <OrderForm actor={user} customers={customers} staffList={staffList} defaultKurs={defaultKurs} />
+        <OrderForm
+          actor={user}
+          customers={customers}
+          staffList={staffList}
+          defaultKurs={defaultKurs}
+          costKurs={typeof settings?.costKurs === 'number' ? settings.costKurs : null}
+        />
       </section>
 
       {/* Orders List */}

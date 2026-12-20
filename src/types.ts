@@ -1,6 +1,6 @@
 import type { Timestamp } from 'firebase/firestore';
 
-export type UserRole = 'admin' | 'sales' | 'pembeli' | 'pengirim';
+export type UserRole = 'admin' | 'sales' | 'pembeli' | 'pengirim' | 'investor';
 export type OrderStatus = 'pending' | 'processing' | 'sent' | 'completed' | 'cancelled';
 export type CurrencyCode = 'SAR' | 'IDR';
 export type TransferStatus = 'mix' | 'lunas' | 'dp' | 'belum' | 'cicilan';
@@ -72,6 +72,7 @@ export const ROLE_LABEL: Record<UserRole, string> = {
   sales: 'PIC / Agen',
   pembeli: 'Pembeli',
   pengirim: 'Pengirim',
+  investor: 'Investor',
 };
 
 export const TERM_DEPOSIT_STATUS_META: Record<TermDepositStatus, { label: string; badgeClass: string }> = {
@@ -90,6 +91,8 @@ export interface UserProfile {
   phone: string;
   role: UserRole;
   customerId?: string | null;
+  investorCapitalIdr?: number | null;
+  investorSharePercent?: number | null;
   active: boolean;
   photoURL?: string | null;
   createdAt?: Timestamp | null;
@@ -109,8 +112,10 @@ export interface StaffInviteRecord {
   email: string;
   name: string;
   phone: string;
-  role: 'admin' | 'sales' | 'pengirim' | 'pembeli';
+  role: 'admin' | 'sales' | 'pengirim' | 'pembeli' | 'investor';
   customerId?: string | null;
+  investorCapitalIdr?: number | null;
+  investorSharePercent?: number | null;
   active: boolean;
   invitedBy: string;
   createdAt?: Timestamp | null;
@@ -168,6 +173,7 @@ export interface GlobalSettings {
   commissionEnabled?: boolean;
   commissionRate: number;
   defaultKurs: number;
+  costKurs?: number;
   businessName: string;
   supportPhone?: string;
   cashSarBalance?: number;
@@ -193,9 +199,15 @@ export interface OrderRecord {
   nominal: number;
   currency: CurrencyCode;
   kurs: number;
+  costKurs?: number | null;
   equivalentIdr: number;
   equivalentSar: number;
   tujuan: string;
+  recipientName?: string | null;
+  recipientPhone?: string | null;
+  destinationLat?: number | null;
+  destinationLng?: number | null;
+  destinationMapsUrl?: string | null;
   reservasi: string;
   ongkir: string;
   statusTransfer: TransferStatus;

@@ -42,6 +42,7 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { SalesView } from './components/SalesView';
 import { BuyerView } from './components/BuyerView';
 import { SenderView } from './components/SenderView';
+import { InvestorView } from './components/InvestorView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { BrandLogo } from './components/BrandLogo';
@@ -302,6 +303,14 @@ function AppShell() {
           onSnapError('customers')
         )
       );
+    } else if (role === 'investor') {
+      cleanups.push(
+        onSnapshot(
+          query(collection(db, 'orders'), limit(250)),
+          (snap) => setOrders(sortByCreatedDesc(snap.docs.map((d) => d.data() as OrderRecord))),
+          onSnapError('orders')
+        )
+      );
     }
 
     return () => {
@@ -486,6 +495,15 @@ function AppShell() {
             user={profile}
             orders={orders}
             businessName={settings?.businessName}
+            supportPhone={settings?.supportPhone}
+          />
+        )}
+
+        {profile.role === 'investor' && (
+          <InvestorView
+            user={profile}
+            orders={orders}
+            settings={settings}
             supportPhone={settings?.supportPhone}
           />
         )}

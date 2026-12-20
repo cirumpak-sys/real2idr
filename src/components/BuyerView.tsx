@@ -5,14 +5,17 @@ import {
   CalendarClock,
   CheckCircle2,
   Copy,
+  Crosshair,
+  ExternalLink,
   FileDown,
   Loader2,
+  MapPin,
   MessageCircle,
   Plus,
   ShoppingBag,
   Trash2,
   Upload,
-  Wallet,
+  UserPlus,
 } from 'lucide-react';
 import {
   LIMITS,
@@ -47,6 +50,7 @@ import { ProofViewerModal } from './Modal';
 import { CashSarBanner } from './CashSarBanner';
 import { OrderChatModal } from './OrderChatModal';
 import { LiveLocationModal } from './LiveLocationModal';
+import { LocationPickerModal } from './LocationPickerModal';
 
 interface BuyerViewProps {
   user: UserProfile;
@@ -83,6 +87,12 @@ export function BuyerView({
   const [orderNominal, setOrderNominal] = useState('');
   const [orderCurrency, setOrderCurrency] = useState<CurrencyCode>('SAR');
   const [orderTujuan, setOrderTujuan] = useState('');
+  const [hasOtherRecipient, setHasOtherRecipient] = useState(false);
+  const [recipientName, setRecipientName] = useState('');
+  const [recipientPhone, setRecipientPhone] = useState('');
+  const [destCoords, setDestCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [showLocationPicker, setShowLocationPicker] = useState(false);
+  const [gpsBusy, setGpsBusy] = useState(false);
   const [orderReservasi, setOrderReservasi] = useState('');
   const [orderOngkir, setOrderOngkir] = useState('');
   const [orderKeterangan, setOrderKeterangan] = useState('');
@@ -149,6 +159,33 @@ export function BuyerView({
     }
   };
 
+  const handleQuickGps = () => {
+    if (!navigator.geolocation) {
+      notify('Perangkat / browser ini tidak mendukung GPS.', 'error');
+      return;
+    }
+    setGpsBusy(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setDestCoords({
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+        });
+        setGpsBusy(false);
+        notify('Titik GPS lokasi pengantaran berhasil ditambahkan.', 'success');
+      },
+      (err) => {
+        setGpsBusy(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          notify('Izin lokasi ditolak. Pilih titik lokasi langsung lewat tombol Pilih di Peta.', 'error');
+        } else {
+          notify('Gagal membaca GPS. Silakan pilih titik langsung di peta.', 'error');
+        }
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 5000 }
+    );
+  };
+
   const handleCreateOrder = async (e: FormEvent) => {
     e.preventDefault();
     if (!customer || submittingOrder) return;
@@ -161,6 +198,10 @@ export function BuyerView({
           nominal: Number(orderNominal),
           currency: orderCurrency,
           tujuan: orderTujuan,
+          recipientName: hasOtherRecipient ? recipientName : '',
+          recipientPhone: hasOtherRecipient ? recipientPhone : '',
+          destinationLat: destCoords?.lat ?? null,
+          destinationLng: destCoords?.lng ?? null,
           reservasi: orderReservasi,
           ongkir: orderOngkir,
           keterangan: orderKeterangan,
@@ -169,11 +210,16 @@ export function BuyerView({
           termDepositDueDate: orderTermDeposit ? orderTermDue : '',
           termDepositNote: orderTermDeposit ? orderTermNote : '',
         },
-        defaultKurs
+        defaultKurs,
+        typeof settings?.costKurs === 'number' ? settings.costKurs : null
       );
       notify(`Pesanan ${orderId} berhasil dibuat! Menunggu disiapkan oleh PIC / Agen.`, 'success');
       setOrderNominal('');
       setOrderTujuan('');
+      setHasOtherRecipient(false);
+      setRecipientName('');
+      setRecipientPhone('');
+      setDestCoords(null);
       setOrderReservasi('');
       setOrderOngkir('');
       setOrderKeterangan('');
@@ -358,18 +404,15 @@ export function BuyerView({
     <div className="space-y-6">
       <CashSarBanner settings={settings} role="pembeli" />
 
-      {/* Balance Hero Card */}
+      {/* Buyer Operational Header (No Balance Displayed per user request) */}
       <div className="bg-slate-900 text-white rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="inline-flex items-center gap-1.5 text-xs text-emerald-400 font-medium">
-            <Wallet className="w-3.5 h-3.5" />
-            <span>Saldo Tersedia</span>
+          <div className="text-xs text-emerald-400 font-medium">Portal Pembeli</div>
+          <div className="text-2xl sm:text-3xl font-bold mt-1 tracking-tight">
+            {customer.name}
           </div>
-          <div className="text-3xl sm:text-4xl font-bold font-mono tabular-nums mt-1.5 tracking-tight">
-            {fmtIDR(customer.balanceIdr)}
-          </div>
-          <div className="text-xs text-slate-400 mt-2 flex flex-wrap gap-x-2 gap-y-0.5">
-            <span>{customer.name} · WA {customer.phone}</span>
+          <div className="text-xs text-slate-300 mt-1.5 flex flex-wrap gap-x-2 gap-y-0.5">
+            <span className="font-mono tabular-nums">WA {customer.phone}</span>
             {activeOrders.length > 0 && (
               <span className="text-blue-300 font-medium">· {activeOrders.length} pesanan aktif</span>
             )}
@@ -403,7 +446,7 @@ export function BuyerView({
             onClick={async () => {
               try {
                 await exportBuyerStatementPdf(customer, orders, transactions, businessName || 'Hamra Exchange');
-                notify('Laporan saldo & riwayat PDF diunduh.', 'success');
+                notify('Laporan riwayat pesanan & deposit PDF diunduh.', 'success');
               } catch {
                 notify('Gagal membuat file PDF.', 'error');
               }
@@ -416,7 +459,7 @@ export function BuyerView({
           <a
             href={supportWaLink(
               supportPhone,
-              `Halo Admin / PIC / Agen Hamra Exchange, saya ${customer.name} (WA ${customer.phone}) ingin konfirmasi saldo / pesanan.`
+              `Halo Admin / PIC / Agen Hamra Exchange, saya ${customer.name} (WA ${customer.phone}) ingin konfirmasi pesanan / deposit.`
             )}
             target="_blank"
             rel="noopener noreferrer"
@@ -529,11 +572,120 @@ export function BuyerView({
             </label>
           </div>
 
+          {/* Google Maps Location Pin Picker */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                <MapPin className="w-4 h-4 text-rose-600" />
+                Titik Lokasi Google Maps (Opsional tapi disarankan)
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowLocationPicker(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 transition-colors"
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  {destCoords ? 'Ubah Titik Peta' : 'Pilih Titik di Peta'}
+                </button>
+                <button
+                  type="button"
+                  disabled={gpsBusy}
+                  onClick={handleQuickGps}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 text-xs font-medium hover:bg-slate-50 disabled:opacity-60"
+                >
+                  {gpsBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crosshair className="w-3.5 h-3.5" />}
+                  Gunakan GPS Saat Ini
+                </button>
+              </div>
+            </div>
+
+            {destCoords ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-rose-200 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span className="font-mono text-slate-800 tabular-nums">
+                    {destCoords.lat.toFixed(6)}, {destCoords.lng.toFixed(6)}
+                  </span>
+                  <a
+                    href={`https://www.google.com/maps/search/?api=1&query=${destCoords.lat},${destCoords.lng}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-blue-700 font-medium hover:underline"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    Buka Maps
+                  </a>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDestCoords(null)}
+                  className="text-rose-700 hover:underline font-medium"
+                >
+                  Hapus Titik
+                </button>
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-500">
+                Sematkan titik lokasi pengantaran agar kurir bisa langsung navigasi via Google Maps.
+              </p>
+            )}
+          </div>
+
+          {/* Optional Other Recipient */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={hasOtherRecipient}
+                onChange={(e) => setHasOtherRecipient(e.target.checked)}
+                className="w-4 h-4 mt-0.5 accent-blue-600 rounded"
+              />
+              <div className="min-w-0">
+                <div className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-900">
+                  <UserPlus className="w-4 h-4 text-blue-700" />
+                  Kirim ke Penerima Lain (Opsional)
+                </div>
+                <div className="text-xs text-slate-500">
+                  Aktifkan jika pesanan diterima oleh orang lain selain Anda ({customer.name}).
+                </div>
+              </div>
+            </label>
+            {hasOtherRecipient && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <label className="block space-y-1 min-w-0">
+                  <span className="block text-xs font-medium text-slate-600">Nama Penerima *</span>
+                  <input
+                    type="text"
+                    value={recipientName}
+                    onChange={(e) => setRecipientName(e.target.value)}
+                    placeholder="Contoh: Ust. Ahmad / Keluarga"
+                    maxLength={LIMITS.NAME_MAX}
+                    required={hasOtherRecipient}
+                    className="w-full h-10 px-3 rounded-lg bg-white border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  />
+                </label>
+                <label className="block space-y-1 min-w-0">
+                  <span className="block text-xs font-medium text-slate-600">No. WhatsApp Penerima (Opsional)</span>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={recipientPhone}
+                    onChange={(e) => setRecipientPhone(e.target.value)}
+                    placeholder="08xxxxxxxxxx / 9665xxxxxxxx"
+                    maxLength={22}
+                    className="w-full h-10 px-3 rounded-lg bg-white border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+
           {exceedsCashSar && (
             <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <span>
-                Nominal melebihi stok Cash SAR tersedia saat ini (<strong>{fmtSAR(cashSarBalance)}</strong>). Pesanan tetap dapat diajukan — PIC / Agen akan mengonfirmasi ketersediaan atau menawarkan sistem Deposit Berjangka.
+                Nominal cukup besar — pesanan tetap dapat diajukan dan PIC / Agen akan mengonfirmasi ketersediaan atau menawarkan sistem Deposit Berjangka.
               </span>
             </div>
           )}
@@ -624,7 +776,7 @@ export function BuyerView({
           className="bg-white border border-emerald-200 rounded-2xl p-5 sm:p-6 space-y-5 animate-fade-in"
         >
           <div>
-            <h2 className="text-base font-semibold text-slate-900">Ajukan Deposit Saldo</h2>
+            <h2 className="text-base font-semibold text-slate-900">Ajukan Deposit Pembayaran</h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Anda dapat memilih <strong>1 atau lebih rekening tujuan</strong> (maksimal 5 rekening) dalam satu pengajuan deposit, lalu unggah bukti transfer untuk diverifikasi Admin.
             </p>
@@ -924,7 +1076,7 @@ export function BuyerView({
 
       {/* Transactions */}
       <section className="space-y-3">
-        <h2 className="text-base font-semibold text-slate-900">Riwayat Saldo &amp; Deposit ({transactions.length})</h2>
+        <h2 className="text-base font-semibold text-slate-900">Riwayat Deposit &amp; Pembayaran ({transactions.length})</h2>
         <TxTable
           transactions={transactions}
           isAdminView={false}
@@ -985,6 +1137,20 @@ export function BuyerView({
             setMapOrder(null);
             setChatOrder(ord);
           }}
+        />
+      )}
+
+      {showLocationPicker && (
+        <LocationPickerModal
+          initialLat={destCoords?.lat ?? null}
+          initialLng={destCoords?.lng ?? null}
+          destinationText={orderTujuan}
+          onConfirm={(coords) => {
+            setDestCoords(coords);
+            setShowLocationPicker(false);
+            notify('Titik lokasi Google Maps berhasil dipilih.', 'success');
+          }}
+          onClose={() => setShowLocationPicker(false)}
         />
       )}
     </div>

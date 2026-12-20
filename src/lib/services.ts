@@ -91,7 +91,11 @@ async function fetchActiveInviteForEmail(email: string): Promise<StaffInviteReco
     const data = inviteSnap.data() as StaffInviteRecord;
     if (
       data.active &&
-      (data.role === 'admin' || data.role === 'sales' || data.role === 'pengirim' || data.role === 'pembeli')
+      (data.role === 'admin' ||
+        data.role === 'sales' ||
+        data.role === 'pengirim' ||
+        data.role === 'pembeli' ||
+        data.role === 'investor')
     ) {
       return data;
     }
@@ -215,6 +219,30 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
             `${existing.name} (${existing.email}) otomatis diaktifkan sebagai ${invite.role === 'sales' ? 'PIC / Agen' : 'Pengirim'}.`,
             existing.uid
           );
+        } else if (invite && existing.role === 'pembeli' && invite.role === 'investor') {
+          const nextName = clip(invite.name || existing.name, LIMITS.NAME_MAX);
+          const nextPhone = invite.phone ? normalizePhone(invite.phone) : existing.phone || '';
+          const invCap = typeof invite.investorCapitalIdr === 'number' ? invite.investorCapitalIdr : null;
+          const invShare = typeof invite.investorSharePercent === 'number' ? invite.investorSharePercent : null;
+          const batch = writeBatch(db);
+          batch.update(userRef, {
+            role: 'investor',
+            name: nextName,
+            phone: nextPhone,
+            investorCapitalIdr: invCap,
+            investorSharePercent: invShare,
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+          const refreshed = await getDoc(userRef);
+          existing = refreshed.data() as UserProfile;
+          await writeAudit(
+            existing,
+            'auth',
+            'Aktivasi Investor Otomatis',
+            `${existing.name} (${existing.email}) otomatis diaktifkan sebagai Investor.`,
+            existing.uid
+          );
         } else if (
           invite &&
           existing.role === 'pembeli' &&
@@ -285,6 +313,14 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
       phone,
       role,
       customerId: role === 'pembeli' ? linkedCustomerId : null,
+      ...(role === 'investor'
+        ? {
+            investorCapitalIdr:
+              typeof invite?.investorCapitalIdr === 'number' ? invite.investorCapitalIdr : null,
+            investorSharePercent:
+              typeof invite?.investorSharePercent === 'number' ? invite.investorSharePercent : null,
+          }
+        : {}),
       active: true,
       photoURL,
       createdAt: serverTimestamp(),
@@ -419,6 +455,7 @@ export interface CreateOrderInput {
   nominal: number;
   currency: CurrencyCode;
   kurs: number;
+  costKurs?: number | null;
   tujuan: string;
   reservasi: string;
   ongkir: string;
@@ -622,6 +659,13 @@ export async function createOrderWithAutoCustomer(
         nominal,
         currency: input.currency,
         kurs,
+        costKurs:
+          typeof input.costKurs === 'number' &&
+          Number.isFinite(input.costKurs) &&
+          input.costKurs >= LIMITS.MIN_KURS &&
+          input.costKurs <= LIMITS.MAX_KURS
+            ? input.costKurs
+            : null,
         equivalentIdr,
         equivalentSar,
         tujuan: clip(input.tujuan, LIMITS.TUJUAN_MAX),
@@ -1039,6 +1083,10 @@ export interface BuyerCreateOrderInput {
   nominal: number;
   currency: CurrencyCode;
   tujuan: string;
+  recipientName?: string;
+  recipientPhone?: string;
+  destinationLat?: number | null;
+  destinationLng?: number | null;
   reservasi?: string;
   ongkir?: string;
   keterangan?: string;
@@ -1057,7 +1105,8 @@ export async function createOrderByBuyer(
   buyer: UserProfile,
   customer: CustomerRecord,
   input: BuyerCreateOrderInput,
-  defaultKurs: number
+  defaultKurs: number,
+  costKurs?: number | null
 ): Promise<string> {
   if (!buyer.customerId || customer.linkedUid !== buyer.uid) {
     throw new Error('Akun pembeli Anda belum aktif. Lengkapi nomor WhatsApp terlebih dahulu.');
@@ -1100,6 +1149,34 @@ export async function createOrderByBuyer(
     ? Math.min(LIMITS.MAX_AMOUNT_IDR, Math.max(0, Math.round(Number(input.termDepositAmountIdr || 0))))
     : 0;
 
+  const recipientNameRaw = clip(input.recipientName || '', LIMITS.NAME_MAX);
+  const recipientPhoneRaw = (input.recipientPhone || '').trim();
+  const recipientPhoneNorm = recipientPhoneRaw ? normalizePhone(recipientPhoneRaw) : '';
+  if (recipientPhoneRaw && !isValidNormalizedPhone(recipientPhoneNorm)) {
+    throw new Error('No. WhatsApp penerima tidak valid (8-18 digit angka).');
+  }
+  const hasCoords =
+    typeof input.destinationLat === 'number' &&
+    typeof input.destinationLng === 'number' &&
+    Number.isFinite(input.destinationLat) &&
+    Number.isFinite(input.destinationLng) &&
+    input.destinationLat >= -90 &&
+    input.destinationLat <= 90 &&
+    input.destinationLng >= -180 &&
+    input.destinationLng <= 180;
+  const destLat = hasCoords ? Number(input.destinationLat!.toFixed(6)) : null;
+  const destLng = hasCoords ? Number(input.destinationLng!.toFixed(6)) : null;
+  const destMapsUrl = hasCoords
+    ? `https://www.google.com/maps/search/?api=1&query=${destLat},${destLng}`
+    : null;
+  const validCostKurs =
+    typeof costKurs === 'number' &&
+    Number.isFinite(costKurs) &&
+    costKurs >= LIMITS.MIN_KURS &&
+    costKurs <= LIMITS.MAX_KURS
+      ? costKurs
+      : null;
+
   try {
     await setDoc(doc(db, 'orders', orderId), {
       id: orderId,
@@ -1111,9 +1188,15 @@ export async function createOrderByBuyer(
       nominal,
       currency: input.currency,
       kurs,
+      costKurs: validCostKurs,
       equivalentIdr,
       equivalentSar,
       tujuan,
+      recipientName: recipientNameRaw || null,
+      recipientPhone: recipientPhoneNorm || null,
+      destinationLat: destLat,
+      destinationLng: destLng,
+      destinationMapsUrl: destMapsUrl,
       reservasi: clip(input.reservasi, LIMITS.RESERVASI_MAX),
       ongkir: clip(input.ongkir, LIMITS.ONGKIR_MAX),
       statusTransfer: isTerm ? 'dp' : 'belum',
@@ -1710,6 +1793,7 @@ export async function saveGlobalSettings(
     commissionEnabled: boolean;
     commissionRate: number;
     defaultKurs: number;
+    costKurs?: number | null;
     businessName: string;
     supportPhone?: string;
   }
@@ -1718,6 +1802,9 @@ export async function saveGlobalSettings(
   const commissionEnabled = Boolean(settings.commissionEnabled);
   const commissionRate = Number(settings.commissionRate);
   const defaultKurs = Number(settings.defaultKurs);
+  const hasCostKurs =
+    settings.costKurs !== undefined && settings.costKurs !== null && Number(settings.costKurs) > 0;
+  const costKurs = hasCostKurs ? Number(settings.costKurs) : null;
   const businessName = clip(settings.businessName, 100);
   const supportPhoneRaw = (settings.supportPhone || '').trim();
   const supportPhone = supportPhoneRaw ? normalizePhone(supportPhoneRaw) : '';
@@ -1726,6 +1813,9 @@ export async function saveGlobalSettings(
   }
   if (!Number.isFinite(defaultKurs) || defaultKurs < LIMITS.MIN_KURS || defaultKurs > LIMITS.MAX_KURS) {
     throw new Error('Kurs default tidak valid.');
+  }
+  if (costKurs !== null && (!Number.isFinite(costKurs) || costKurs < LIMITS.MIN_KURS || costKurs > LIMITS.MAX_KURS)) {
+    throw new Error('Kurs modal / beli tidak valid.');
   }
   if (businessName.length < 2) throw new Error('Nama usaha minimal 2 karakter.');
   if (supportPhoneRaw && !isValidNormalizedPhone(supportPhone)) {
@@ -1740,6 +1830,7 @@ export async function saveGlobalSettings(
         commissionEnabled,
         commissionRate,
         defaultKurs,
+        costKurs,
         businessName,
         supportPhone,
         updatedBy: admin.uid,
@@ -1757,7 +1848,7 @@ export async function saveGlobalSettings(
       admin,
       'settings',
       'Ubah Pengaturan',
-      `Komisi: ${commissionEnabled ? `Aktif (${commissionRate}%)` : 'Nonaktif'}, Kurs Default: Rp ${defaultKurs.toLocaleString('id-ID')}${supportPhone ? `, WA: ${supportPhone}` : ''}`
+      `Komisi: ${commissionEnabled ? `Aktif (${commissionRate}%)` : 'Nonaktif'}, Kurs Jual: Rp ${defaultKurs.toLocaleString('id-ID')}${costKurs ? `, Kurs Modal: Rp ${costKurs.toLocaleString('id-ID')}` : ''}${supportPhone ? `, WA: ${supportPhone}` : ''}`
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'settings/global');
@@ -1767,7 +1858,14 @@ export async function saveGlobalSettings(
 export async function updateUserRoleAndProfile(
   admin: UserProfile,
   target: UserProfile,
-  next: { name: string; phone: string; role: UserRole; active: boolean }
+  next: {
+    name: string;
+    phone: string;
+    role: UserRole;
+    active: boolean;
+    investorCapitalIdr?: number | null;
+    investorSharePercent?: number | null;
+  }
 ): Promise<void> {
   if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat mengubah hak akses.');
   if (target.email === BOOTSTRAP_ADMIN_EMAIL && next.role !== 'admin') {
@@ -1777,6 +1875,15 @@ export async function updateUserRoleAndProfile(
   const cleanPhone = normalizePhone(next.phone);
   if (!cleanName) throw new Error('Nama wajib diisi.');
 
+  const investorCapital =
+    next.role === 'investor' && next.investorCapitalIdr !== undefined && next.investorCapitalIdr !== null
+      ? Math.min(500_000_000_000, Math.max(0, Math.round(Number(next.investorCapitalIdr) || 0)))
+      : null;
+  const investorShare =
+    next.role === 'investor' && next.investorSharePercent !== undefined && next.investorSharePercent !== null
+      ? Math.min(100, Math.max(0, Number(next.investorSharePercent) || 0))
+      : null;
+
   try {
     const batch = writeBatch(db);
     batch.update(doc(db, 'users', target.uid), {
@@ -1784,6 +1891,8 @@ export async function updateUserRoleAndProfile(
       phone: cleanPhone,
       role: next.role,
       active: next.active,
+      investorCapitalIdr: investorCapital,
+      investorSharePercent: investorShare,
       updatedAt: serverTimestamp(),
     });
 
@@ -1814,9 +1923,9 @@ export async function updateUserRoleAndProfile(
       batch.delete(staffRef);
     }
 
-    // Revoke any matching staff invite when demoted or deactivated so user cannot auto-reactivate on next login
+    // Always clear any matching invite after an explicit Admin role/status update so stale invites cannot re-escalate on next login
     const targetEmailLower = target.email.trim().toLowerCase();
-    if (isValidEmailFormat(targetEmailLower) && (!next.active || next.role === 'pembeli' || next.role === 'admin')) {
+    if (isValidEmailFormat(targetEmailLower)) {
       batch.delete(doc(db, 'staffInvites', targetEmailLower));
     }
 
@@ -1825,7 +1934,7 @@ export async function updateUserRoleAndProfile(
       admin,
       'user',
       'Ubah Peran Pengguna',
-      `${cleanName} (${target.email}) → ${next.role}${next.active ? ' (Aktif)' : ' (Nonaktif)'}`,
+      `${cleanName} (${target.email}) → ${next.role}${next.active ? ' (Aktif)' : ' (Nonaktif)'}${next.role === 'investor' && investorShare !== null ? ` · Bagi Hasil ${investorShare}%` : ''}`,
       target.uid
     );
   } catch (error) {
@@ -1839,8 +1948,10 @@ export async function addOrInviteStaffMember(
     name: string;
     email: string;
     phone: string;
-    role: 'admin' | 'sales' | 'pengirim' | 'pembeli';
+    role: 'admin' | 'sales' | 'pengirim' | 'pembeli' | 'investor';
     customerId?: string | null;
+    investorCapitalIdr?: number | null;
+    investorSharePercent?: number | null;
   },
   existingUsers: UserProfile[]
 ): Promise<'promoted' | 'invited' | 'invited_with_customer'> {
@@ -1849,6 +1960,14 @@ export async function addOrInviteStaffMember(
   const emailLower = input.email.trim().toLowerCase();
   const phoneRaw = input.phone.trim();
   const phone = phoneRaw ? normalizePhone(phoneRaw) : '';
+  const invCap =
+    input.role === 'investor' && input.investorCapitalIdr !== undefined && input.investorCapitalIdr !== null
+      ? Math.min(500_000_000_000, Math.max(0, Math.round(Number(input.investorCapitalIdr) || 0)))
+      : null;
+  const invShare =
+    input.role === 'investor' && input.investorSharePercent !== undefined && input.investorSharePercent !== null
+      ? Math.min(100, Math.max(0, Number(input.investorSharePercent) || 0))
+      : null;
 
   if (!name) throw new Error('Nama lengkap wajib diisi.');
   if (!isValidEmailFormat(emailLower)) {
@@ -1874,6 +1993,8 @@ export async function addOrInviteStaffMember(
       phone: phone || matchedUser.phone || '',
       role: input.role,
       active: true,
+      investorCapitalIdr: invCap,
+      investorSharePercent: invShare,
     });
     if (input.role === 'pembeli' && (input.customerId || phone)) {
       await createAndLinkCustomerToUser(admin, {
@@ -1939,6 +2060,8 @@ export async function addOrInviteStaffMember(
         phone,
         role: input.role,
         customerId: input.role === 'pembeli' ? resolvedCustomerId : null,
+        investorCapitalIdr: invCap,
+        investorSharePercent: invShare,
         active: true,
         invitedBy: admin.uid,
         updatedAt: serverTimestamp(),
@@ -1950,6 +2073,8 @@ export async function addOrInviteStaffMember(
         phone,
         role: input.role,
         customerId: input.role === 'pembeli' ? resolvedCustomerId : null,
+        investorCapitalIdr: invCap,
+        investorSharePercent: invShare,
         active: true,
         invitedBy: admin.uid,
         createdAt: serverTimestamp(),
@@ -1964,7 +2089,9 @@ export async function addOrInviteStaffMember(
           ? 'PIC / Agen'
           : input.role === 'pengirim'
             ? 'Pengirim'
-            : 'Pembeli';
+            : input.role === 'investor'
+              ? 'Investor'
+              : 'Pembeli';
     await writeAudit(
       admin,
       'user',
@@ -2426,6 +2553,7 @@ export async function updateCashSarAndRate(
         commissionEnabled: Boolean(current?.commissionEnabled ?? false),
         commissionRate: Number(current?.commissionRate ?? 1),
         defaultKurs: resolvedKurs,
+        costKurs: typeof current?.costKurs === 'number' ? current.costKurs : null,
         businessName: current?.businessName || 'Hamra Exchange',
         supportPhone: current?.supportPhone || '',
         cashSarBalance: nextSar,

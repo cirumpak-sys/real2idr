@@ -378,9 +378,13 @@ export function LiveLocationModal({
   const externalMapUrl = locationDoc
     ? `https://www.google.com/maps/dir/?api=1&destination=${locationDoc.lat},${locationDoc.lng}`
     : null;
-  const destSearchUrl = order.tujuan
-    ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(order.tujuan)}`
-    : null;
+  const hasDestCoords =
+    typeof order.destinationLat === 'number' && typeof order.destinationLng === 'number';
+  const destSearchUrl = hasDestCoords
+    ? `https://www.google.com/maps/dir/?api=1&destination=${order.destinationLat},${order.destinationLng}`
+    : order.tujuan
+      ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(order.tujuan)}`
+      : null;
 
   return (
     <div
@@ -503,15 +507,15 @@ export function LiveLocationModal({
                   Google Maps
                 </a>
               )}
-              {!externalMapUrl && destSearchUrl && (
+              {destSearchUrl && (
                 <a
                   href={destSearchUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-medium hover:bg-slate-50"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 font-semibold hover:bg-rose-100"
                 >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  Cari Tujuan
+                  <Navigation className="w-3.5 h-3.5" />
+                  {hasDestCoords ? 'Rute ke Tujuan' : 'Cari Tujuan'}
                 </a>
               )}
             </div>
@@ -551,9 +555,13 @@ export function LiveLocationModal({
                 <GoogleMap
                   mapId="DEMO_MAP_ID"
                   defaultCenter={
-                    locationDoc ? { lat: locationDoc.lat, lng: locationDoc.lng } : DEFAULT_CENTER
+                    locationDoc
+                      ? { lat: locationDoc.lat, lng: locationDoc.lng }
+                      : hasDestCoords
+                        ? { lat: order.destinationLat!, lng: order.destinationLng! }
+                        : DEFAULT_CENTER
                   }
-                  defaultZoom={locationDoc ? 15 : 12}
+                  defaultZoom={locationDoc || hasDestCoords ? 15 : 12}
                   gestureHandling="greedy"
                   mapTypeControl={false}
                   streetViewControl={false}
@@ -562,10 +570,25 @@ export function LiveLocationModal({
                   style={{ width: '100%', height: '100%' }}
                 >
                   <MapPanController
-                    lat={locationDoc?.lat ?? null}
-                    lng={locationDoc?.lng ?? null}
+                    lat={locationDoc?.lat ?? (hasDestCoords ? order.destinationLat! : null)}
+                    lng={locationDoc?.lng ?? (hasDestCoords ? order.destinationLng! : null)}
                     autoCenter={autoCenter}
                   />
+                  {hasDestCoords && (
+                    <AdvancedMarker
+                      position={{ lat: order.destinationLat!, lng: order.destinationLng! }}
+                      title={`Tujuan: ${order.recipientName || order.customerName}`}
+                    >
+                      <div className="flex flex-col items-center">
+                        <div className="px-2 py-0.5 mb-1 rounded bg-rose-600 text-white text-[10px] font-bold shadow whitespace-nowrap">
+                          Tujuan
+                        </div>
+                        <div className="w-8 h-8 rounded-full bg-rose-600 border-2 border-white shadow-lg flex items-center justify-center">
+                          <MapPin className="w-4 h-4 text-white" />
+                        </div>
+                      </div>
+                    </AdvancedMarker>
+                  )}
                   {locationDoc && <CourierMarkerPin loc={locationDoc} active={true} />}
                 </GoogleMap>
               </APIProvider>

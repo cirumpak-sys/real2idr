@@ -65,6 +65,10 @@ service cloud.firestore {
       return isVerifiedUser() && isUserActive() && userDoc().data.role == 'pembeli';
     }
 
+    function isInvestor() {
+      return isVerifiedUser() && isUserActive() && userDoc().data.role == 'investor';
+    }
+
     function isStaff() {
       return isAdmin() || isSales() || isPengirim();
     }
@@ -95,15 +99,17 @@ service cloud.firestore {
     // 3. Entity Validation Blueprints
     function isValidUser(data, uid) {
       return data.keys().hasAll(['uid', 'name', 'email', 'phone', 'role', 'active', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'name', 'email', 'phone', 'role', 'customerId', 'active', 'photoURL', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'email', 'phone', 'role', 'customerId', 'investorCapitalIdr', 'investorSharePercent', 'active', 'photoURL', 'createdAt', 'updatedAt']) &&
         data.uid == uid &&
         data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
         data.phone is string && data.phone.size() <= 20 && data.phone.matches('^[0-9]*$') &&
-        data.role in ['admin', 'sales', 'pembeli', 'pengirim'] &&
+        data.role in ['admin', 'sales', 'pembeli', 'pengirim', 'investor'] &&
         data.active is bool &&
         (!('customerId' in data) || data.customerId == null || isValidPhone(data.customerId)) &&
+        (!('investorCapitalIdr' in data) || data.investorCapitalIdr == null || (data.investorCapitalIdr is number && data.investorCapitalIdr >= 0 && data.investorCapitalIdr <= 500000000000)) &&
+        (!('investorSharePercent' in data) || data.investorSharePercent == null || (data.investorSharePercent is number && data.investorSharePercent >= 0 && data.investorSharePercent <= 100)) &&
         (!('photoURL' in data) || data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 500)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -127,7 +133,7 @@ service cloud.firestore {
       return isVerifiedUser() &&
         exists(/databases/$(database)/documents/staffInvites/$(email.lower())) &&
         get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.active == true &&
-        get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.role in ['admin', 'sales', 'pengirim', 'pembeli'];
+        get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.role in ['admin', 'sales', 'pengirim', 'pembeli', 'investor'];
     }
 
     function hasActiveAdminInvite(email) {
@@ -144,6 +150,13 @@ service cloud.firestore {
         get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.role in ['sales', 'pengirim'];
     }
 
+    function hasActiveInvestorInvite(email) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/staffInvites/$(email.lower())) &&
+        get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.active == true &&
+        get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.role == 'investor';
+    }
+
     function invitedRole(email) {
       return get(/databases/$(database)/documents/staffInvites/$(email.lower())).data.role;
     }
@@ -153,15 +166,27 @@ service cloud.firestore {
       return ('customerId' in data) ? data.customerId : null;
     }
 
+    function invitedInvestorCapitalIdr(email) {
+      let data = get(/databases/$(database)/documents/staffInvites/$(email.lower())).data;
+      return ('investorCapitalIdr' in data) ? data.investorCapitalIdr : null;
+    }
+
+    function invitedInvestorSharePercent(email) {
+      let data = get(/databases/$(database)/documents/staffInvites/$(email.lower())).data;
+      return ('investorSharePercent' in data) ? data.investorSharePercent : null;
+    }
+
     function isValidStaffInvite(data, inviteEmail) {
       return data.keys().hasAll(['email', 'name', 'phone', 'role', 'active', 'invitedBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['email', 'name', 'phone', 'role', 'customerId', 'active', 'invitedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'name', 'phone', 'role', 'customerId', 'investorCapitalIdr', 'investorSharePercent', 'active', 'invitedBy', 'createdAt', 'updatedAt']) &&
         data.email == inviteEmail &&
         isValidEmailDocId(data.email) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
         data.phone is string && data.phone.size() <= 20 && data.phone.matches('^[0-9]*$') &&
-        data.role in ['admin', 'sales', 'pengirim', 'pembeli'] &&
+        data.role in ['admin', 'sales', 'pengirim', 'pembeli', 'investor'] &&
         (!('customerId' in data) || data.customerId == null || isValidPhone(data.customerId)) &&
+        (!('investorCapitalIdr' in data) || data.investorCapitalIdr == null || (data.investorCapitalIdr is number && data.investorCapitalIdr >= 0 && data.investorCapitalIdr <= 500000000000)) &&
+        (!('investorSharePercent' in data) || data.investorSharePercent == null || (data.investorSharePercent is number && data.investorSharePercent >= 0 && data.investorSharePercent <= 100)) &&
         data.active is bool &&
         data.invitedBy is string && data.invitedBy.size() >= 1 && data.invitedBy.size() <= 128 &&
         data.createdAt is timestamp &&
@@ -217,10 +242,11 @@ service cloud.firestore {
 
     function isValidSettings(data) {
       return data.keys().hasAll(['commissionRate', 'defaultKurs', 'businessName', 'updatedBy', 'updatedAt']) &&
-        data.keys().hasOnly(['commissionEnabled', 'commissionRate', 'defaultKurs', 'businessName', 'supportPhone', 'cashSarBalance', 'cashSarUpdatedAt', 'cashSarUpdatedBy', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['commissionEnabled', 'commissionRate', 'defaultKurs', 'costKurs', 'businessName', 'supportPhone', 'cashSarBalance', 'cashSarUpdatedAt', 'cashSarUpdatedBy', 'updatedBy', 'updatedAt']) &&
         (!('commissionEnabled' in data) || data.commissionEnabled is bool) &&
         data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 25 &&
         data.defaultKurs is number && data.defaultKurs >= 100 && data.defaultKurs <= 100000 &&
+        (!('costKurs' in data) || data.costKurs == null || (data.costKurs is number && data.costKurs >= 100 && data.costKurs <= 100000)) &&
         data.businessName is string && data.businessName.size() >= 2 && data.businessName.size() <= 100 &&
         (!('supportPhone' in data) || (data.supportPhone is string && data.supportPhone.size() <= 20 && data.supportPhone.matches('^[0-9]*$'))) &&
         (!('cashSarBalance' in data) || (data.cashSarBalance is number && data.cashSarBalance >= 0 && data.cashSarBalance <= 500000000)) &&
@@ -255,7 +281,9 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'date', 'customerId', 'customerName', 'buyerUid', 'buyerPhone', 'nominal', 'currency',
-          'kurs', 'equivalentIdr', 'equivalentSar', 'tujuan', 'reservasi', 'ongkir',
+          'kurs', 'costKurs', 'equivalentIdr', 'equivalentSar', 'tujuan',
+          'recipientName', 'recipientPhone', 'destinationLat', 'destinationLng', 'destinationMapsUrl',
+          'reservasi', 'ongkir',
           'statusTransfer', 'paymentStatus', 'paidFromBalanceIdr', 'salesId', 'salesName',
           'salesPhone', 'senderId', 'senderName', 'senderPhone', 'keterangan', 'status',
           'hasSenderProof', 'senderProofId', 'senderProofAt',
@@ -272,9 +300,15 @@ service cloud.firestore {
         data.nominal is number && data.nominal > 0 && data.nominal <= 50000000000 &&
         data.currency in ['SAR', 'IDR'] &&
         data.kurs is number && data.kurs >= 100 && data.kurs <= 100000 &&
+        (!('costKurs' in data) || data.costKurs == null || (data.costKurs is number && data.costKurs >= 100 && data.costKurs <= 100000)) &&
         data.equivalentIdr is number && data.equivalentIdr > 0 && data.equivalentIdr <= 50000000000 &&
         data.equivalentSar is number && data.equivalentSar > 0 && data.equivalentSar <= 50000000 &&
         data.tujuan is string && data.tujuan.size() <= 160 &&
+        (!('recipientName' in data) || data.recipientName == null || (data.recipientName is string && data.recipientName.size() <= 100)) &&
+        (!('recipientPhone' in data) || data.recipientPhone == null || (data.recipientPhone is string && data.recipientPhone.size() <= 20 && data.recipientPhone.matches('^[0-9]*$'))) &&
+        (!('destinationLat' in data) || data.destinationLat == null || (data.destinationLat is number && data.destinationLat >= -90 && data.destinationLat <= 90)) &&
+        (!('destinationLng' in data) || data.destinationLng == null || (data.destinationLng is number && data.destinationLng >= -180 && data.destinationLng <= 180)) &&
+        (!('destinationMapsUrl' in data) || data.destinationMapsUrl == null || (data.destinationMapsUrl is string && data.destinationMapsUrl.size() <= 300)) &&
         data.reservasi is string && data.reservasi.size() <= 120 &&
         data.ongkir is string && data.ongkir.size() <= 80 &&
         data.statusTransfer in ['mix', 'lunas', 'dp', 'belum', 'cicilan'] &&
@@ -375,7 +409,7 @@ service cloud.firestore {
         (!('entityId' in data) || data.entityId == null || (data.entityId is string && data.entityId.size() <= 80)) &&
         data.byUid is string && data.byUid.size() >= 1 && data.byUid.size() <= 128 &&
         data.byName is string && data.byName.size() >= 1 && data.byName.size() <= 100 &&
-        data.byRole in ['admin', 'sales', 'pembeli', 'pengirim'] &&
+        data.byRole in ['admin', 'sales', 'pembeli', 'pengirim', 'investor'] &&
         data.createdAt is timestamp;
     }
 
@@ -388,7 +422,7 @@ service cloud.firestore {
         data.text is string && data.text.size() >= 1 && data.text.size() <= 800 &&
         data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
         data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100 &&
-        data.senderRole in ['admin', 'sales', 'pembeli', 'pengirim'] &&
+        data.senderRole in ['admin', 'sales', 'pembeli', 'pengirim', 'investor'] &&
         (!('lat' in data) || data.lat == null || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
         (!('lng' in data) || data.lng == null || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
         data.createdAt is timestamp;
@@ -433,6 +467,12 @@ service cloud.firestore {
               incoming().role == invitedRole(request.auth.token.email) &&
               (!('customerId' in incoming()) || incoming().customerId == null) &&
               incoming().active == true) ||
+            (hasActiveInvestorInvite(request.auth.token.email) &&
+              incoming().role == 'investor' &&
+              (!('customerId' in incoming()) || incoming().customerId == null) &&
+              (!('investorCapitalIdr' in incoming()) || incoming().investorCapitalIdr == invitedInvestorCapitalIdr(request.auth.token.email)) &&
+              (!('investorSharePercent' in incoming()) || incoming().investorSharePercent == invitedInvestorSharePercent(request.auth.token.email)) &&
+              incoming().active == true) ||
             (hasActiveInvite(request.auth.token.email) &&
               invitedRole(request.auth.token.email) == 'pembeli' &&
               incoming().role == 'pembeli' &&
@@ -464,6 +504,15 @@ service cloud.firestore {
             incoming().role == invitedRole(request.auth.token.email) &&
             incoming().active == true &&
             incoming().diff(existing()).affectedKeys().hasOnly(['role', 'phone', 'name', 'updatedAt'])) ||
+          (request.auth.uid == uid &&
+            existing().role == 'pembeli' &&
+            existing().active == true &&
+            hasActiveInvestorInvite(request.auth.token.email) &&
+            incoming().role == 'investor' &&
+            incoming().active == true &&
+            (!('investorCapitalIdr' in incoming()) || incoming().investorCapitalIdr == invitedInvestorCapitalIdr(request.auth.token.email)) &&
+            (!('investorSharePercent' in incoming()) || incoming().investorSharePercent == invitedInvestorSharePercent(request.auth.token.email)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'phone', 'name', 'investorCapitalIdr', 'investorSharePercent', 'updatedAt'])) ||
           (request.auth.uid == uid &&
             existing().role == 'pembeli' &&
             existing().active == true &&
@@ -655,12 +704,14 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && isVerifiedUser() && (
         isAdmin() ||
+        isInvestor() ||
         existing().salesId == request.auth.uid ||
         (isSales() && existing().salesId == 'unassigned') ||
         existing().senderId == request.auth.uid ||
         existing().buyerUid == request.auth.uid
       );
       allow list: if isAdmin() ||
+        isInvestor() ||
         (isVerifiedUser() && (
           resource.data.salesId == request.auth.uid ||
           (isSales() && resource.data.salesId == 'unassigned') ||

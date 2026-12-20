@@ -275,13 +275,20 @@ export function OrderCard({
   // STRICT PRIVACY VIEW FOR PENGIRIM (KURIR)
   // Only shows: Order ID, status, jumlah pesanan, tempat pengantaran, delivery notes, and proof upload action.
   if (role === 'pengirim') {
+    const destName = order.recipientName || order.customerName;
+    const destPhone = order.recipientPhone || order.buyerPhone;
+    const hasDestPin =
+      typeof order.destinationLat === 'number' && typeof order.destinationLng === 'number';
+    const destMapsHref = hasDestPin
+      ? `https://www.google.com/maps/dir/?api=1&destination=${order.destinationLat},${order.destinationLng}`
+      : order.destinationMapsUrl || null;
     const senderConfirmWa = waLink(
       order.salesPhone || supportPhone,
       buildSenderReply(order)
     );
     const recipientWa = waLink(
-      order.buyerPhone,
-      `Halo ${order.customerName}, saya ${order.senderName || 'Pengirim'} dari Hamra Exchange akan mengantar pesanan *${order.id}* (${fmtNum(order.nominal)} ${order.currency}) ke ${order.tujuan || 'lokasi tujuan'}.`
+      destPhone,
+      `Halo ${destName}, saya ${order.senderName || 'Pengirim'} dari Hamra Exchange akan mengantar pesanan *${order.id}* (${fmtNum(order.nominal)} ${order.currency}) ke ${order.tujuan || 'lokasi tujuan'}.`
     );
     const copyMsg = buildSenderReply(order);
 
@@ -308,7 +315,8 @@ export function OrderCard({
               {fmtNum(order.nominal)} {order.currency}
             </div>
             <div className="mt-0.5 text-xs text-slate-600">
-              Penerima: <strong className="text-slate-900">{order.customerName}</strong>
+              Penerima: <strong className="text-slate-900">{destName}</strong>
+              {destPhone && <span className="font-mono text-[11px] text-slate-500 ml-1">({destPhone})</span>}
             </div>
           </div>
 
@@ -320,6 +328,17 @@ export function OrderCard({
             <div className="mt-1 text-sm font-semibold text-slate-900 break-words">
               {order.tujuan || 'Konfirmasi lokasi ke Admin'}
             </div>
+            {destMapsHref && (
+              <a
+                href={destMapsHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-1.5 inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:text-blue-800 hover:underline"
+              >
+                <ExternalLink className="w-3 h-3" />
+                Buka Titik Tujuan (Google Maps)
+              </a>
+            )}
             {(order.reservasi || order.ongkir) && (
               <div className="mt-1 text-xs text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
                 {order.reservasi && <span>Reservasi: <strong>{order.reservasi}</strong></span>}
@@ -557,8 +576,29 @@ export function OrderCard({
         </div>
       )}
 
-      {(order.reservasi || order.ongkir || order.keterangan) && (
-        <div className="pb-3 text-xs text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
+      {(order.recipientName || order.reservasi || order.ongkir || order.keterangan || (typeof order.destinationLat === 'number' && typeof order.destinationLng === 'number')) && (
+        <div className="pb-3 text-xs text-slate-600 flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          {order.recipientName && (
+            <span>
+              Penerima: <strong className="text-slate-800">{order.recipientName}</strong>
+              {order.recipientPhone ? ` (${order.recipientPhone})` : ''}
+            </span>
+          )}
+          {typeof order.destinationLat === 'number' && typeof order.destinationLng === 'number' && (
+            <a
+              href={
+                order.destinationMapsUrl ||
+                `https://www.google.com/maps/search/?api=1&query=${order.destinationLat},${order.destinationLng}`
+              }
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-semibold text-rose-700 hover:text-rose-800 hover:underline"
+            >
+              <MapPin className="w-3.5 h-3.5" />
+              Titik Maps ({order.destinationLat.toFixed(4)}, {order.destinationLng.toFixed(4)})
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
           {order.reservasi && <span>Reservasi: <strong className="text-slate-800">{order.reservasi}</strong></span>}
           {order.ongkir && <span>Ongkir: <strong className="text-slate-800">{order.ongkir}</strong></span>}
           {order.keterangan && <span>Catatan: <strong className="text-slate-800">{order.keterangan}</strong></span>}
