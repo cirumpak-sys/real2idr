@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  Building2,
   CalendarClock,
   Camera,
   Check,
@@ -33,6 +34,7 @@ import {
   buildAdminOrderNotification,
   buildBuyerMessage,
   buildBuyerReply,
+  buildPaymentBanksMessage,
   buildSenderMessage,
   buildSenderReply,
   fmtIDR,
@@ -58,6 +60,9 @@ interface OrderCardProps {
   onOpenChat?: (order: OrderRecord) => void;
   onOpenLiveLocation?: (order: OrderRecord) => void;
   onOpenAddStaff?: (defaultRole: 'sales' | 'pengirim') => void;
+  onAssignPaymentBanks?: (order: OrderRecord) => void;
+  onPayOrder?: (order: OrderRecord) => void;
+  pendingPaymentTotalIdr?: number;
   businessName?: string;
   supportPhone?: string;
   onUpdateSalesNotes?: (
@@ -78,7 +83,7 @@ function OrderTrackingStepper({ status }: { status: OrderStatus }) {
     return (
       <div className="my-3 flex items-center gap-2 px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800">
         <XCircle className="w-4 h-4 shrink-0" />
-        <span>Pesanan dibatalkan. Jika sudah dibayar dari saldo, dana dikembalikan otomatis.</span>
+        <span>Pesanan dibatalkan. Jika sudah ada pembayaran terverifikasi / saldo, dana dikembalikan otomatis ke saldo.</span>
       </div>
     );
   }
@@ -146,6 +151,9 @@ export function OrderCard({
   onOpenChat,
   onOpenLiveLocation,
   onOpenAddStaff,
+  onAssignPaymentBanks,
+  onPayOrder,
+  pendingPaymentTotalIdr = 0,
   businessName,
   supportPhone,
   onUpdateSalesNotes,
@@ -455,12 +463,27 @@ export function OrderCard({
   const eqText = order.currency === 'SAR' ? fmtIDR(order.equivalentIdr) : fmtSAR(order.equivalentSar);
   const neededSar = order.currency === 'SAR' ? Number(order.nominal) : Number(order.equivalentSar || 0);
   const hasCashSarCheck =
-    role === 'sales' &&
+    role === 'admin' &&
     typeof cashSarBalance === 'number' &&
     (order.status === 'pending' || order.status === 'processing');
   const stockEnough = hasCashSarCheck ? cashSarBalance >= neededSar : true;
   const termMeta = order.termDepositStatus ? TERM_DEPOSIT_STATUS_META[order.termDepositStatus] : null;
   const isUnassigned = order.salesId === 'unassigned';
+  const assignedBanks = order.assignedPaymentBanks || [];
+  const verifiedPaidIdr = Math.max(0, Number(order.verifiedPaidIdr || 0));
+  const remainingOrderIdr = Math.max(0, Number(order.equivalentIdr || 0) - verifiedPaidIdr);
+  const payProgressPct =
+    order.equivalentIdr > 0
+      ? Math.min(100, Math.round((verifiedPaidIdr / Number(order.equivalentIdr)) * 100))
+      : 0;
+  const isOrderPaymentVerified =
+    order.paymentStatus === 'verified' ||
+    order.paymentStatus === 'paid_balance' ||
+    verifiedPaidIdr >= Number(order.equivalentIdr || 0);
+  const paymentBanksWa =
+    assignedBanks.length > 0
+      ? waLink(order.buyerPhone, buildPaymentBanksMessage(order, businessName || 'Hamra Exchange'))
+      : null;
 
   return (
     <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 transition-colors hover:border-slate-300">
@@ -483,7 +506,12 @@ export function OrderCard({
             <span className="text-slate-300">·</span>
             <span className="font-mono text-xs text-slate-600 tabular-nums">{order.buyerPhone}</span>
             <span className="text-slate-300">·</span>
-            <PaymentStatusLabel status={order.paymentStatus} />
+            <PaymentStatusLabel
+              status={order.paymentStatus}
+              verifiedPaidIdr={verifiedPaidIdr}
+              hasAssignedBanks={assignedBanks.length > 0}
+              showWalletTerm={role === 'admin'}
+            />
           </div>
         </div>
 
@@ -499,6 +527,138 @@ export function OrderCard({
 
       {/* Buyer Visual Order Tracking Stepper */}
       {role === 'pembeli' && <OrderTrackingStepper status={order.status} />}
+
+      {/* Multi-Bank Payment Instructions & Verification Progress (Buyer & Admin) */}
+      {(role === 'pembeli' || role === 'admin') &&
+        order.status !== 'cancelled' &&
+        (assignedBanks.length > 0 || verifiedPaidIdr > 0 || isOrderPaymentVerified) && (
+          <div
+            className={`mt-3 rounded-xl border p-3.5 space-y-3 text-xs ${
+              isOrderPaymentVerified
+                ? 'bg-emerald-50/70 border-emerald-200'
+                : 'bg-blue-50/60 border-blue-200'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold text-slate-900">
+                {isOrderPaymentVerified ? (
+                  <>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span className="text-emerald-900">Pembayaran Terverifikasi</span>
+                  </>
+                ) : (
+                  <>
+                    <Building2 className="w-4 h-4 text-blue-700 shrink-0" />
+                    <span className="text-blue-950">
+                      {assignedBanks.length > 1
+                        ? `Pembayaran Multi-Rekening (${assignedBanks.length} Bank)`
+                        : 'Instruksi Pembayaran Transfer'}
+                    </span>
+                  </>
+                )}
+              </div>
+              <div className="font-mono text-[11px] font-semibold tabular-nums text-slate-700">
+                {fmtIDR(verifiedPaidIdr)} / {fmtIDR(order.equivalentIdr)}
+              </div>
+            </div>
+
+            {order.paymentStatus !== 'paid_balance' && (
+              <div className="w-full h-1.5 rounded-full bg-white/80 border border-slate-200/70 overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-300 ${
+                    isOrderPaymentVerified ? 'bg-emerald-600' : 'bg-blue-600'
+                  }`}
+                  style={{ width: `${isOrderPaymentVerified ? 100 : payProgressPct}%` }}
+                />
+              </div>
+            )}
+
+            {isOrderPaymentVerified ? (
+              <p className="text-emerald-800 leading-relaxed">
+                Seluruh nominal pembayaran pesanan telah lunas dan diverifikasi oleh Admin.
+              </p>
+            ) : (
+              <>
+                {order.paymentInstructionNote && (
+                  <p className="text-blue-900">{order.paymentInstructionNote}</p>
+                )}
+
+                {assignedBanks.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {assignedBanks.map((b, idx) => (
+                      <div
+                        key={`${order.id}-ab-${b.bankId}-${idx}`}
+                        className="p-2.5 rounded-lg bg-white border border-blue-200/80 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 truncate">
+                            {b.bankName} · <span className="font-mono text-blue-700 tabular-nums">{b.bankAccount}</span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate">
+                            a.n {b.bankHolder} · <strong className="font-mono text-slate-800">{fmtIDR(b.amount)}</strong>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(b.bankAccount);
+                              notify(`No. rekening ${b.bankName} disalin.`, 'success');
+                            } catch {
+                              notify('Gagal menyalin nomor rekening.', 'error');
+                            }
+                          }}
+                          className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-slate-50 text-slate-700 text-[11px] font-medium hover:bg-slate-100"
+                        >
+                          <Copy className="w-3 h-3" />
+                          Salin
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <div className="text-[11px] text-slate-600">
+                    Sisa tagihan:{' '}
+                    <strong className="font-mono text-slate-900 tabular-nums">
+                      {fmtIDR(remainingOrderIdr)}
+                    </strong>
+                    {pendingPaymentTotalIdr > 0 && (
+                      <span className="ml-1.5 text-amber-700 font-medium">
+                        · {fmtIDR(pendingPaymentTotalIdr)} menunggu verifikasi Admin
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {role === 'pembeli' && onPayOrder && (
+                      <button
+                        type="button"
+                        onClick={() => onPayOrder(order)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 transition-colors"
+                      >
+                        <Building2 className="w-3.5 h-3.5" />
+                        Kirim Bukti Pembayaran
+                      </button>
+                    )}
+                    {role === 'admin' && paymentBanksWa && (
+                      <a
+                        href={paymentBanksWa}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700"
+                      >
+                        <MessageCircle className="w-3 h-3" />
+                        Kirim Rekening WA
+                      </a>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
 
       {/* Cash SAR Availability Indicator for PIC / Agen */}
       {hasCashSarCheck && (
@@ -621,7 +781,9 @@ export function OrderCard({
                 {allowedNext.map((st) => (
                   <option key={st} value={st}>
                     → {STATUS_META[st].label}
-                    {st === 'cancelled' && order.paymentStatus === 'paid_balance' ? ' (Refund Saldo)' : ''}
+                    {st === 'cancelled' && (order.paymentStatus === 'paid_balance' || verifiedPaidIdr > 0)
+                      ? ' (Refund ke Saldo)'
+                      : ''}
                   </option>
                 ))}
               </select>
@@ -659,6 +821,20 @@ export function OrderCard({
               <span className="text-xs text-slate-500">Belum ada pengirim aktif</span>
             )
           )}
+
+          {order.status !== 'completed' &&
+            order.status !== 'cancelled' &&
+            !isOrderPaymentVerified &&
+            onAssignPaymentBanks && (
+              <button
+                type="button"
+                onClick={() => onAssignPaymentBanks(order)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors whitespace-nowrap"
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                {assignedBanks.length > 0 ? 'Ubah Rekening Bayar' : 'Berikan Rekening Bayar'}
+              </button>
+            )}
         </div>
       )}
 

@@ -369,7 +369,6 @@ export function SalesView({ user, orders, customers, staffList, buyerInvites, se
                 order={order}
                 role="sales"
                 staffList={staffList}
-                cashSarBalance={settings?.cashSarBalance ?? 0}
                 businessName={settings?.businessName}
                 supportPhone={settings?.supportPhone}
                 onAssignSender={handleAssignSender}
@@ -392,7 +391,7 @@ export function SalesView({ user, orders, customers, staffList, buyerInvites, se
               Undangan Login Pembeli ({buyerInvites.length})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Pembeli dengan email di bawah ini dapat masuk menggunakan Google. Kirim tautan akses melalui WhatsApp.
+              Pembeli dengan email di bawah ini dapat masuk menggunakan Email &amp; Password atau Google. Kirim tautan akses melalui WhatsApp.
             </p>
           </div>
           <div className="overflow-x-auto border border-slate-200 rounded-xl">

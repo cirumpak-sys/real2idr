@@ -163,6 +163,7 @@ export function InvestorView({
   );
 
   const isProfitPositive = analysis.realizedInvestorShare >= 0;
+  const activeKurs = Math.max(0, Number(settings?.defaultKurs ?? 4865));
 
   return (
     <div className="space-y-6">
@@ -179,6 +180,11 @@ export function InvestorView({
             <span className="text-3xl sm:text-4xl font-bold font-mono tabular-nums tracking-tight">
               {fmtIDR(analysis.realizedInvestorShare)}
             </span>
+            {activeKurs > 0 && (
+              <span className="text-sm font-mono tabular-nums text-slate-300">
+                ≈ {fmtSAR(analysis.realizedInvestorShare / activeKurs)}
+              </span>
+            )}
             <span className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
               {isProfitPositive ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
               Porsi Bagi Hasil ({sharePercent}%)

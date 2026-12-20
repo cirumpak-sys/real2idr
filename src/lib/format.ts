@@ -88,28 +88,39 @@ export function buildLoginInviteMessage(
   name: string,
   email: string,
   roleLabel: string,
-  appUrl: string
+  appUrl: string,
+  initialPassword?: string
 ): string {
-  return [
+  const lines = [
     'BISMILLAH',
     `Halo ${name},`,
-    `Akun *${roleLabel}* Anda di *Hamra Exchange* telah didaftarkan.`,
-    `Email Google: ${email}`,
+    `Akun *${roleLabel}* Anda di *Hamra Exchange* telah dibuat.`,
+    `Email: ${email}`,
+  ];
+  if (initialPassword) {
+    lines.push(`Password awal: ${initialPassword}`);
+  }
+  lines.push(
     '',
-    'Silakan masuk menggunakan email tersebut melalui tautan berikut:',
-    appUrl,
+    'Langkah masuk:',
+    '1. Buka tautan verifikasi yang kami kirim ke email Anda (cek juga folder Spam).',
+    `2. Masuk ke aplikasi: ${appUrl}`,
+    initialPassword
+      ? '3. Gunakan Email & Password di atas (Anda dapat mengubah password via Lupa Password).'
+      : '3. Masuk menggunakan Email tersebut.',
     '',
-    'Jika mengalami kendala saat masuk, silakan balas pesan ini.',
-  ].join('\n');
+    'Jika mengalami kendala saat masuk, silakan balas pesan ini.'
+  );
+  return lines.join('\n');
 }
 
 export function buildUnregisteredWaMessage(email?: string): string {
   return [
     'Halo Admin / PIC / Agen Hamra Exchange,',
     email
-      ? `Saya mencoba masuk dengan email Google *${email}*, tetapi belum terdaftar di sistem.`
-      : 'Saya ingin mendaftarkan akun email Google agar dapat masuk ke aplikasi Hamra Exchange.',
-    'Mohon bantuan untuk pendaftaran akun. Terima kasih.',
+      ? `Saya mengalami kendala masuk dengan email *${email}*.`
+      : 'Saya membutuhkan bantuan untuk akun aplikasi Hamra Exchange.',
+    'Mohon bantuannya. Terima kasih.',
   ].join('\n');
 }
 
@@ -162,12 +173,17 @@ export function buildAdminOrderNotification(o: OrderRecord): string {
 
 export function buildBuyerMessage(o: OrderRecord): string {
   const eqText = o.currency === 'SAR' ? fmtIDR(o.equivalentIdr) : fmtSAR(o.equivalentSar);
+  const verifiedPaid = Math.max(0, Number(o.verifiedPaidIdr || 0));
   const payText =
-    o.paymentStatus === 'paid_balance'
-      ? 'Lunas via Saldo'
-      : o.paymentStatus === 'refunded'
-        ? 'Saldo Dikembalikan (Refund)'
-        : 'Menunggu Pembayaran';
+    o.paymentStatus === 'verified'
+      ? 'Pembayaran Terverifikasi'
+      : o.paymentStatus === 'paid_balance'
+        ? 'Pembayaran Lunas (Saldo)'
+        : o.paymentStatus === 'refunded'
+          ? 'Dana Dikembalikan (Refund)'
+          : verifiedPaid > 0
+            ? `Terverifikasi Sebagian (${fmtIDR(verifiedPaid)} / ${fmtIDR(o.equivalentIdr)})`
+            : 'Menunggu Pembayaran';
   const recipientLine =
     o.recipientName && o.recipientName !== o.customerName
       ? `Penerima: ${o.recipientName}${o.recipientPhone ? ` (${o.recipientPhone})` : ''}`
@@ -176,6 +192,16 @@ export function buildBuyerMessage(o: OrderRecord): string {
     o.destinationMapsUrl || (typeof o.destinationLat === 'number' && typeof o.destinationLng === 'number')
       ? `Titik Maps: ${o.destinationMapsUrl || `https://www.google.com/maps/search/?api=1&query=${o.destinationLat},${o.destinationLng}`}`
       : null;
+  const bankLines =
+    o.assignedPaymentBanks && o.assignedPaymentBanks.length > 0 && o.paymentStatus !== 'verified' && o.paymentStatus !== 'paid_balance'
+      ? [
+          '',
+          `Rekening Pembayaran (${o.assignedPaymentBanks.length > 1 ? 'Multi-Rekening' : 'Transfer'}):`,
+          ...o.assignedPaymentBanks.map(
+            (b, idx) => `${idx + 1}. ${b.bankName} ${b.bankAccount} a.n ${b.bankHolder} — ${fmtIDR(b.amount)}`
+          ),
+        ]
+      : [];
   return [
     'BISMILLAH',
     `No. Order: ${o.id}`,
@@ -192,7 +218,31 @@ export function buildBuyerMessage(o: OrderRecord): string {
     `Pembayaran: ${payText}`,
     `PIC / Agen: ${o.salesName}`,
     `Keterangan: ${o.keterangan || '-'}`,
+    ...bankLines,
     '-------------',
+  ].join('\n');
+}
+
+export function buildPaymentBanksMessage(o: OrderRecord, businessName = 'Hamra Exchange'): string {
+  const verifiedPaid = Math.max(0, Number(o.verifiedPaidIdr || 0));
+  const remaining = Math.max(0, Number(o.equivalentIdr || 0) - verifiedPaid);
+  const banks = o.assignedPaymentBanks || [];
+  return [
+    `INSTRUKSI PEMBAYARAN — *${businessName.toUpperCase()}*`,
+    `No. Order: *${o.id}*`,
+    `Pembeli: ${o.customerName}`,
+    `Total Tagihan: *${fmtIDR(o.equivalentIdr)}* (${fmtNum(o.nominal)} ${o.currency})`,
+    ...(verifiedPaid > 0 ? [`Sudah Terverifikasi: ${fmtIDR(verifiedPaid)}`, `Sisa Pembayaran: *${fmtIDR(remaining)}*`] : []),
+    '',
+    banks.length > 1
+      ? `Silakan transfer ke *${banks.length} rekening berikut* (multi-rekening untuk menghindari limit transfer):`
+      : 'Silakan transfer ke rekening berikut:',
+    ...banks.map(
+      (b, i) => `${i + 1}. *${b.bankName}* — \`${b.bankAccount}\`\n   a.n ${b.bankHolder}\n   Nominal: *${fmtIDR(b.amount)}*`
+    ),
+    ...(o.paymentInstructionNote ? ['', `Catatan: ${o.paymentInstructionNote}`] : []),
+    '',
+    'Setelah transfer, silakan unggah bukti transfer di halaman pesanan aplikasi agar status segera berubah menjadi *Pembayaran Terverifikasi*.',
   ].join('\n');
 }
 

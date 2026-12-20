@@ -4,7 +4,7 @@ export type UserRole = 'admin' | 'sales' | 'pembeli' | 'pengirim' | 'investor';
 export type OrderStatus = 'pending' | 'processing' | 'sent' | 'completed' | 'cancelled';
 export type CurrencyCode = 'SAR' | 'IDR';
 export type TransferStatus = 'mix' | 'lunas' | 'dp' | 'belum' | 'cicilan';
-export type PaymentStatus = 'unpaid' | 'paid_balance' | 'refunded';
+export type PaymentStatus = 'unpaid' | 'paid_balance' | 'verified' | 'refunded';
 export type TxType = 'deposit' | 'order_payment' | 'adjustment' | 'refund';
 export type TxDirection = 'credit' | 'debit';
 export type TxMethod = 'transfer' | 'ewallet' | 'cash' | 'saldo' | 'system';
@@ -33,6 +33,7 @@ export const LIMITS = {
   MIN_KURS: 100,
   MAX_KURS: 100_000,
   MAX_CASH_SAR: 500_000_000,
+  MAX_CASH_IDR: 500_000_000_000,
   MAX_COMMISSION: 25,
   CHAT_MESSAGE_MAX: 800,
   LOCATION_NOTE_MAX: 200,
@@ -177,6 +178,7 @@ export interface GlobalSettings {
   businessName: string;
   supportPhone?: string;
   cashSarBalance?: number;
+  cashIdrBalance?: number;
   cashSarUpdatedAt?: Timestamp | null;
   cashSarUpdatedBy?: string | null;
   updatedBy: string;
@@ -231,6 +233,9 @@ export interface OrderRecord {
   termDepositDueDate?: string | null;
   termDepositNote?: string | null;
   termDepositStatus?: TermDepositStatus;
+  assignedPaymentBanks?: BankSplitEntry[] | null;
+  paymentInstructionNote?: string | null;
+  verifiedPaidIdr?: number;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }

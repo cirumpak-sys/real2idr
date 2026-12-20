@@ -208,7 +208,8 @@ export function OrderForm({
               <div className="min-w-0">
                 <span className="font-semibold">Pembeli sudah terdaftar: {matchedCustomer.name}</span>
                 <span className="text-emerald-700 ml-1">
-                  · Total {matchedCustomer.totalOrders} order · Saldo {fmtIDR(matchedCustomer.balanceIdr)}
+                  · Total {matchedCustomer.totalOrders} order
+                  {actor.role === 'admin' ? ` · Saldo ${fmtIDR(matchedCustomer.balanceIdr)}` : ''}
                 </span>
               </div>
             </>

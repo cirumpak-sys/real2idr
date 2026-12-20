@@ -135,7 +135,7 @@ export function TxTable({
                 </td>
                 {isAdminView && (
                   <td className="py-3 px-4 text-right whitespace-nowrap">
-                    {t.status === 'pending' && t.type === 'deposit' ? (
+                    {t.status === 'pending' && (t.type === 'deposit' || t.type === 'order_payment') ? (
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"

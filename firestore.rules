@@ -242,7 +242,7 @@ service cloud.firestore {
 
     function isValidSettings(data) {
       return data.keys().hasAll(['commissionRate', 'defaultKurs', 'businessName', 'updatedBy', 'updatedAt']) &&
-        data.keys().hasOnly(['commissionEnabled', 'commissionRate', 'defaultKurs', 'costKurs', 'businessName', 'supportPhone', 'cashSarBalance', 'cashSarUpdatedAt', 'cashSarUpdatedBy', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['commissionEnabled', 'commissionRate', 'defaultKurs', 'costKurs', 'businessName', 'supportPhone', 'cashSarBalance', 'cashIdrBalance', 'cashSarUpdatedAt', 'cashSarUpdatedBy', 'updatedBy', 'updatedAt']) &&
         (!('commissionEnabled' in data) || data.commissionEnabled is bool) &&
         data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 25 &&
         data.defaultKurs is number && data.defaultKurs >= 100 && data.defaultKurs <= 100000 &&
@@ -250,6 +250,7 @@ service cloud.firestore {
         data.businessName is string && data.businessName.size() >= 2 && data.businessName.size() <= 100 &&
         (!('supportPhone' in data) || (data.supportPhone is string && data.supportPhone.size() <= 20 && data.supportPhone.matches('^[0-9]*$'))) &&
         (!('cashSarBalance' in data) || (data.cashSarBalance is number && data.cashSarBalance >= 0 && data.cashSarBalance <= 500000000)) &&
+        (!('cashIdrBalance' in data) || (data.cashIdrBalance is number && data.cashIdrBalance >= 0 && data.cashIdrBalance <= 500000000000)) &&
         (!('cashSarUpdatedAt' in data) || data.cashSarUpdatedAt == null || data.cashSarUpdatedAt is timestamp) &&
         (!('cashSarUpdatedBy' in data) || data.cashSarUpdatedBy == null || (data.cashSarUpdatedBy is string && data.cashSarUpdatedBy.size() <= 128)) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
@@ -289,6 +290,7 @@ service cloud.firestore {
           'hasSenderProof', 'senderProofId', 'senderProofAt',
           'createdBy', 'createdByRole',
           'isTermDeposit', 'termDepositAmountIdr', 'termDepositDueDate', 'termDepositNote', 'termDepositStatus',
+          'assignedPaymentBanks', 'paymentInstructionNote', 'verifiedPaidIdr',
           'createdAt', 'updatedAt'
         ]) &&
         data.id == orderId &&
@@ -312,11 +314,12 @@ service cloud.firestore {
         data.reservasi is string && data.reservasi.size() <= 120 &&
         data.ongkir is string && data.ongkir.size() <= 80 &&
         data.statusTransfer in ['mix', 'lunas', 'dp', 'belum', 'cicilan'] &&
-        data.paymentStatus in ['unpaid', 'paid_balance', 'refunded'] &&
+        data.paymentStatus in ['unpaid', 'paid_balance', 'verified', 'refunded'] &&
         data.paidFromBalanceIdr is number && data.paidFromBalanceIdr >= 0 && data.paidFromBalanceIdr <= 50000000000 &&
         (
           (data.paymentStatus == 'unpaid' && data.paidFromBalanceIdr == 0) ||
           (data.paymentStatus == 'paid_balance' && data.paidFromBalanceIdr == data.equivalentIdr) ||
+          (data.paymentStatus == 'verified' && data.paidFromBalanceIdr == 0) ||
           (data.paymentStatus == 'refunded' && data.paidFromBalanceIdr == 0)
         ) &&
         data.salesId is string && data.salesId.size() >= 1 && data.salesId.size() <= 128 &&
@@ -337,6 +340,9 @@ service cloud.firestore {
         (!('termDepositDueDate' in data) || data.termDepositDueDate == null || (data.termDepositDueDate is string && data.termDepositDueDate.size() <= 20)) &&
         (!('termDepositNote' in data) || data.termDepositNote == null || (data.termDepositNote is string && data.termDepositNote.size() <= 300)) &&
         (!('termDepositStatus' in data) || data.termDepositStatus in ['none', 'active', 'partial', 'settled']) &&
+        (!('assignedPaymentBanks' in data) || data.assignedPaymentBanks == null || isValidBankSplits(data.assignedPaymentBanks)) &&
+        (!('paymentInstructionNote' in data) || data.paymentInstructionNote == null || (data.paymentInstructionNote is string && data.paymentInstructionNote.size() <= 400)) &&
+        (!('verifiedPaidIdr' in data) || (data.verifiedPaidIdr is number && data.verifiedPaidIdr >= 0 && data.verifiedPaidIdr <= 50000000000)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -477,6 +483,15 @@ service cloud.firestore {
               invitedRole(request.auth.token.email) == 'pembeli' &&
               incoming().role == 'pembeli' &&
               (!('customerId' in incoming()) || incoming().customerId == null || incoming().customerId == invitedCustomerId(request.auth.token.email)) &&
+              incoming().active == true) ||
+            (!hasActiveAdminInvite(request.auth.token.email) &&
+              !hasActiveStaffInvite(request.auth.token.email) &&
+              !hasActiveInvestorInvite(request.auth.token.email) &&
+              !hasActiveInvite(request.auth.token.email) &&
+              incoming().role == 'pembeli' &&
+              (!('customerId' in incoming()) || incoming().customerId == null) &&
+              (!('investorCapitalIdr' in incoming()) || incoming().investorCapitalIdr == null) &&
+              (!('investorSharePercent' in incoming()) || incoming().investorSharePercent == null) &&
               incoming().active == true)
           )) ||
           isAdmin()
@@ -523,7 +538,7 @@ service cloud.firestore {
             getAfter(/databases/$(database)/documents/customers/$(incoming().customerId)).data.linkedUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly(['customerId', 'phone', 'name', 'updatedAt']))
         );
-      allow delete: if false;
+      allow delete: if isValidId(uid) && isAdmin() && uid != request.auth.uid && existing().email != 'cirumpak@gmail.com';
     }
 
     // Admin role markers
@@ -732,6 +747,8 @@ service cloud.firestore {
             (incoming().status == 'pending' || (incoming().senderId is string && incoming().senderId.size() > 0)) &&
             incoming().paymentStatus == 'unpaid' &&
             incoming().paidFromBalanceIdr == 0 &&
+            (!('verifiedPaidIdr' in incoming()) || incoming().verifiedPaidIdr == 0) &&
+            (!('assignedPaymentBanks' in incoming()) || incoming().assignedPaymentBanks == null) &&
             incoming().hasSenderProof == false &&
             (!('senderProofId' in incoming()) || incoming().senderProofId == null)) ||
           (incoming().createdByRole == 'pembeli' &&
@@ -739,6 +756,8 @@ service cloud.firestore {
             incoming().status == 'pending' &&
             incoming().paymentStatus == 'unpaid' &&
             incoming().paidFromBalanceIdr == 0 &&
+            (!('verifiedPaidIdr' in incoming()) || incoming().verifiedPaidIdr == 0) &&
+            (!('assignedPaymentBanks' in incoming()) || incoming().assignedPaymentBanks == null) &&
             incoming().hasSenderProof == false &&
             (!('senderId' in incoming()) || incoming().senderId == null) &&
             (!('senderProofId' in incoming()) || incoming().senderProofId == null) &&
@@ -754,7 +773,8 @@ service cloud.firestore {
         incoming().createdByRole == existing().createdByRole &&
         isValidOrderTransition(existing().status, incoming().status) && (
           (isAdmin() && (
-            (existing().status in ['completed', 'cancelled'] && incoming().diff(existing()).affectedKeys().hasOnly(['buyerUid', 'updatedAt'])) ||
+            (existing().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['buyerUid', 'updatedAt'])) ||
+            (existing().status == 'completed' && incoming().diff(existing()).affectedKeys().hasOnly(['buyerUid', 'verifiedPaidIdr', 'paymentStatus', 'statusTransfer', 'termDepositStatus', 'updatedAt'])) ||
             !(existing().status in ['completed', 'cancelled'])
           )) ||
           (isPengirim() &&
@@ -873,14 +893,22 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().createdBy == request.auth.uid && (
           isAdmin() ||
-          (incoming().type == 'deposit' &&
-            incoming().direction == 'credit' &&
+          (incoming().direction == 'credit' &&
             incoming().status == 'pending' &&
             incoming().amount <= 500000000 &&
             incoming().buyerUid == request.auth.uid &&
             (!('reviewedBy' in incoming()) || incoming().reviewedBy == null) &&
             (!('reviewedAt' in incoming()) || incoming().reviewedAt == null) &&
-            (!('orderId' in incoming()) || incoming().orderId == null) &&
+            (
+              (incoming().type == 'deposit' && (!('orderId' in incoming()) || incoming().orderId == null)) ||
+              (incoming().type == 'order_payment' &&
+                incoming().orderId is string &&
+                isValidId(incoming().orderId) &&
+                exists(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+                get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.buyerUid == request.auth.uid &&
+                get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.status != 'cancelled' &&
+                !(get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.paymentStatus in ['verified', 'paid_balance', 'refunded']))
+            ) &&
             incoming().bankId is string &&
             exists(/databases/$(database)/documents/banks/$(incoming().bankId)) &&
             get(/databases/$(database)/documents/banks/$(incoming().bankId)).data.active == true &&

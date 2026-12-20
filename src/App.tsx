@@ -8,18 +8,22 @@ import {
   query,
   where,
 } from 'firebase/firestore';
-import { Loader2, LogOut, ShieldAlert } from 'lucide-react';
+import { CheckCircle2, Loader2, LogOut, MailCheck, RefreshCw, ShieldAlert } from 'lucide-react';
 import {
   auth,
   db,
   extractFriendlyError,
   handleFirestoreError,
   OperationType,
+  registerBuyerAuth,
+  resendVerificationEmail,
+  resetPasswordEmail,
+  signInWithEmailPassword,
   signInWithGoogle,
   signOutUser,
   testConnection,
 } from './firebase';
-import { ensureUserProfile, fetchPublicContact } from './lib/services';
+import { ensureUserProfile, fetchPublicContact, savePendingBuyerSignup } from './lib/services';
 import { toMillis } from './lib/format';
 import {
   ROLE_LABEL,
@@ -56,7 +60,12 @@ function AppShell() {
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [unregisteredEmail, setUnregisteredEmail] = useState<string | null>(null);
+  const [unverifiedEmail, setUnverifiedEmail] = useState<string | null>(null);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyMessage, setVerifyMessage] = useState<string | null>(null);
+  const [verifyCooldown, setVerifyCooldown] = useState(0);
+  const [profileLoadFailed, setProfileLoadFailed] = useState(false);
+  const [retryingProfile, setRetryingProfile] = useState(false);
   const [publicContact, setPublicContact] = useState<PublicContact | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
 
@@ -80,6 +89,14 @@ function AppShell() {
   }, []);
 
   useEffect(() => {
+    if (verifyCooldown <= 0) return;
+    const t = window.setInterval(() => {
+      setVerifyCooldown((s) => (s > 1 ? s - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [verifyCooldown]);
+
+  useEffect(() => {
     void testConnection();
     void fetchPublicContact().then((data) => {
       if (data) setPublicContact(data);
@@ -92,6 +109,9 @@ function AppShell() {
       setDataError(null);
       if (!fbUser) {
         setProfile(null);
+        setUnverifiedEmail(null);
+        setVerifyMessage(null);
+        setProfileLoadFailed(false);
         setOrders([]);
         setCustomers([]);
         setTransactions([]);
@@ -107,8 +127,10 @@ function AppShell() {
       }
 
       if (!fbUser.emailVerified) {
-        setAuthError('Email Google Anda belum terverifikasi. Gunakan akun Google terverifikasi.');
-        await signOutUser();
+        setProfile(null);
+        setProfileLoadFailed(false);
+        setUnverifiedEmail(fbUser.email || '');
+        setAuthError(null);
         setAuthReady(true);
         return;
       }
@@ -116,23 +138,13 @@ function AppShell() {
       try {
         const ensured = await ensureUserProfile(fbUser);
         setProfile(ensured);
+        setUnverifiedEmail(null);
+        setProfileLoadFailed(false);
         setAuthError(null);
-        setUnregisteredEmail(null);
       } catch (err) {
-        const raw = err instanceof Error ? err.message : String(err);
-        if (raw.startsWith('UNREGISTERED_EMAIL:')) {
-          const rejectedEmail = raw.slice('UNREGISTERED_EMAIL:'.length) || fbUser.email || '';
-          setUnregisteredEmail(rejectedEmail);
-          setAuthError(
-            `Email ${rejectedEmail} belum terdaftar di sistem. Silakan hubungi Admin atau PIC / Agen untuk pendaftaran akun.`
-          );
-          setProfile(null);
-          await signOutUser();
-        } else {
-          setUnregisteredEmail(null);
-          setAuthError(extractFriendlyError(err));
-          setProfile(null);
-        }
+        setAuthError(extractFriendlyError(err));
+        setProfileLoadFailed(true);
+        setProfile(null);
       } finally {
         setAuthReady(true);
       }
@@ -153,6 +165,10 @@ function AppShell() {
       (snap) => {
         if (snap.exists()) {
           setProfile(snap.data() as UserProfile);
+        } else if (!snap.metadata.hasPendingWrites) {
+          setProfile(null);
+          setAuthError('Akun Anda telah dihapus oleh Admin. Hubungi Admin jika ini tidak sesuai.');
+          void signOutUser().catch(() => {});
         }
       },
       (err) => {
@@ -326,10 +342,9 @@ function AppShell() {
     return customers.find((c) => c.linkedUid === profile.uid) || null;
   }, [profile, customers]);
 
-  const handleLogin = async (emailHint?: string) => {
+  const handleGoogleLogin = async (emailHint?: string) => {
     setAuthLoading(true);
     setAuthError(null);
-    setUnregisteredEmail(null);
     try {
       await signInWithGoogle(emailHint);
     } catch (err) {
@@ -339,9 +354,108 @@ function AppShell() {
     }
   };
 
+  const handleEmailLogin = async (email: string, password: string) => {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      await signInWithEmailPassword(email, password);
+    } catch (err) {
+      setAuthError(extractFriendlyError(err));
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleBuyerRegister = async (name: string, phone: string, email: string, password: string) => {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      const user = await registerBuyerAuth(name, email, password);
+      savePendingBuyerSignup(user.uid, name, phone);
+      setVerifyMessage('Pendaftaran berhasil! Kami telah mengirim tautan verifikasi ke email Anda.');
+      setVerifyCooldown(60);
+    } catch (err) {
+      setAuthError(extractFriendlyError(err));
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleResetPassword = async (email: string) => {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      await resetPasswordEmail(email);
+    } catch (err) {
+      setAuthError(extractFriendlyError(err));
+      throw err;
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleCheckVerified = async () => {
+    if (!auth.currentUser) return;
+    setVerifyBusy(true);
+    setVerifyMessage(null);
+    try {
+      await auth.currentUser.reload();
+      if (!auth.currentUser.emailVerified) {
+        setVerifyMessage('Email belum terverifikasi. Buka tautan di inbox/folder Spam email Anda, lalu coba lagi.');
+        return;
+      }
+      // Force token refresh so Firestore rules see email_verified == true immediately
+      await auth.currentUser.getIdToken(true);
+      const ensured = await ensureUserProfile(auth.currentUser);
+      setProfile(ensured);
+      setUnverifiedEmail(null);
+      setAuthError(null);
+      notify('Email terverifikasi! Selamat datang di Hamra Exchange.', 'success');
+    } catch (err) {
+      setVerifyMessage(extractFriendlyError(err));
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setVerifyBusy(true);
+    try {
+      await resendVerificationEmail();
+      setVerifyCooldown(60);
+      setVerifyMessage('Tautan verifikasi baru telah dikirim. Cek kotak masuk atau folder Spam.');
+    } catch (err) {
+      setVerifyMessage(extractFriendlyError(err));
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
+
+  const handleRetryProfileLoad = async () => {
+    if (!auth.currentUser) {
+      setProfileLoadFailed(false);
+      return;
+    }
+    setRetryingProfile(true);
+    setAuthError(null);
+    try {
+      const ensured = await ensureUserProfile(auth.currentUser);
+      setProfile(ensured);
+      setProfileLoadFailed(false);
+      setAuthError(null);
+    } catch (err) {
+      setAuthError(extractFriendlyError(err));
+    } finally {
+      setRetryingProfile(false);
+    }
+  };
+
   const handleSignOut = async () => {
     try {
       await signOutUser();
+      setUnverifiedEmail(null);
+      setVerifyMessage(null);
+      setProfileLoadFailed(false);
       notify('Anda telah keluar dari sistem.', 'info');
     } catch (err) {
       notify(extractFriendlyError(err), 'error');
@@ -357,14 +471,115 @@ function AppShell() {
     );
   }
 
+  if (unverifiedEmail !== null && !profile) {
+    return (
+      <div className="min-h-dvh bg-slate-50 flex flex-col items-center justify-center p-5 sm:p-8">
+        <main className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-700 flex items-center justify-center mx-auto">
+            <MailCheck className="w-6 h-6" />
+          </div>
+          <div>
+            <h1 className="text-lg font-bold text-slate-900">Verifikasi Email Anda</h1>
+            <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+              Kami telah mengirim tautan verifikasi ke{' '}
+              <strong className="text-slate-900 break-all">{unverifiedEmail}</strong>.
+              Buka email tersebut (cek juga folder Spam), klik tautannya, lalu ketuk tombol di bawah.
+            </p>
+          </div>
+
+          {verifyMessage && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 text-left leading-relaxed">
+              {verifyMessage}
+            </div>
+          )}
+
+          <div className="space-y-2.5 pt-1">
+            <button
+              type="button"
+              disabled={verifyBusy}
+              onClick={handleCheckVerified}
+              className="w-full min-h-11 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-emerald-600 rounded-xl hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+            >
+              {verifyBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+              <span>Saya Sudah Verifikasi — Masuk</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={verifyBusy || verifyCooldown > 0}
+              onClick={handleResendVerification}
+              className="w-full min-h-10 inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>
+                {verifyCooldown > 0
+                  ? `Kirim ulang dalam ${verifyCooldown} detik`
+                  : 'Kirim Ulang Email Verifikasi'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="w-full py-2 text-xs font-medium text-slate-500 hover:text-slate-900"
+            >
+              Keluar / Ganti Akun
+            </button>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  if (profileLoadFailed && auth.currentUser && !profile) {
+    return (
+      <div className="min-h-dvh bg-slate-50 flex flex-col items-center justify-center p-5 sm:p-8">
+        <main className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center mx-auto">
+            <ShieldAlert className="w-6 h-6" />
+          </div>
+          <div>
+            <h1 className="text-lg font-bold text-slate-900">Koneksi Database Tertunda</h1>
+            <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+              {authError || 'Tidak dapat terhubung ke server database saat ini.'}
+            </p>
+            <p className="text-[11px] text-slate-400 mt-2 break-all">
+              Akun: {auth.currentUser.email}
+            </p>
+          </div>
+          <div className="space-y-2 pt-1">
+            <button
+              type="button"
+              disabled={retryingProfile}
+              onClick={handleRetryProfileLoad}
+              className="w-full min-h-11 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-slate-900 rounded-xl hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+            >
+              {retryingProfile ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+              <span>{retryingProfile ? 'Menghubungkan...' : 'Coba Hubungkan Ulang'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="w-full py-2 text-xs font-medium text-slate-500 hover:text-slate-900"
+            >
+              Keluar / Ganti Akun
+            </button>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
   if (!profile) {
     return (
       <LoginView
         loading={authLoading}
         error={authError}
-        unregisteredEmail={unregisteredEmail}
         supportPhone={publicContact?.supportPhone}
-        onLogin={handleLogin}
+        onEmailLogin={handleEmailLogin}
+        onBuyerRegister={handleBuyerRegister}
+        onResetPassword={handleResetPassword}
+        onGoogleLogin={handleGoogleLogin}
       />
     );
   }
@@ -376,9 +591,9 @@ function AppShell() {
           <div className="w-12 h-12 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto mb-4">
             <ShieldAlert className="w-6 h-6" />
           </div>
-          <h1 className="text-lg font-bold text-slate-900">Akun Dinonaktifkan</h1>
+          <h1 className="text-lg font-bold text-slate-900">Akun Ditangguhkan Sementara</h1>
           <p className="text-sm text-slate-600 mt-2 mb-6">
-            Akses untuk akun {profile.email} sedang dinonaktifkan. Hubungi Admin untuk informasi lebih lanjut.
+            Akses untuk akun {profile.email} sedang ditangguhkan / dinonaktifkan sementara oleh Admin. Hubungi Admin untuk mengaktifkannya kembali.
           </p>
           <button
             onClick={handleSignOut}

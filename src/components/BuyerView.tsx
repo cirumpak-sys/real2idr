@@ -1,7 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
-  AlertTriangle,
   CalendarClock,
   CheckCircle2,
   Copy,
@@ -51,6 +50,7 @@ import { CashSarBanner } from './CashSarBanner';
 import { OrderChatModal } from './OrderChatModal';
 import { LiveLocationModal } from './LiveLocationModal';
 import { LocationPickerModal } from './LocationPickerModal';
+import { OrderPaymentModal } from './OrderPaymentModal';
 
 interface BuyerViewProps {
   user: UserProfile;
@@ -118,6 +118,7 @@ export function BuyerView({
   const [viewProofTx, setViewProofTx] = useState<TransactionRecord | null>(null);
   const [chatOrder, setChatOrder] = useState<OrderRecord | null>(null);
   const [mapOrder, setMapOrder] = useState<OrderRecord | null>(null);
+  const [payOrder, setPayOrder] = useState<OrderRecord | null>(null);
 
   const activeBanks = banks.filter((b) => b.active);
   const selectedBankList = activeBanks.filter((b) => selectedBanks.includes(b.id));
@@ -132,17 +133,26 @@ export function BuyerView({
       return Number.isFinite(val) && val > 0;
     });
   const hasAnyProof = Boolean(proof) || selectedBankList.some((b) => Boolean(splitProofs[b.id]));
-  const pendingDeposits = transactions.filter((t) => t.type === 'deposit' && t.status === 'pending');
+  const pendingDeposits = transactions.filter(
+    (t) => (t.type === 'deposit' || t.type === 'order_payment') && t.status === 'pending'
+  );
   const pendingTotal = pendingDeposits.reduce((s, t) => s + Number(t.amount || 0), 0);
+  const pendingPaymentByOrder = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const t of transactions) {
+      if (t.type === 'order_payment' && t.status === 'pending' && t.orderId) {
+        map.set(t.orderId, (map.get(t.orderId) || 0) + Number(t.amount || 0));
+      }
+    }
+    return map;
+  }, [transactions]);
   const activeOrders = orders.filter((o) => o.status !== 'completed' && o.status !== 'cancelled');
   const defaultKurs = Number(settings?.defaultKurs || 4865);
-  const cashSarBalance = Number(settings?.cashSarBalance ?? 0);
 
   const orderEq = useMemo(
     () => computeEquivalent(Number(orderNominal), orderCurrency, defaultKurs),
     [orderNominal, orderCurrency, defaultKurs]
   );
-  const exceedsCashSar = orderEq.sar > 0 && orderEq.sar > cashSarBalance;
 
   const handleSelfActivate = async (e: FormEvent) => {
     e.preventDefault();
@@ -418,7 +428,7 @@ export function BuyerView({
             )}
             {pendingDeposits.length > 0 && (
               <span className="text-amber-400 font-medium">
-                · {pendingDeposits.length} deposit menunggu ({fmtIDR(pendingTotal)})
+                · {pendingDeposits.length} pembayaran/deposit menunggu ({fmtIDR(pendingTotal)})
               </span>
             )}
           </div>
@@ -680,15 +690,6 @@ export function BuyerView({
               </div>
             )}
           </div>
-
-          {exceedsCashSar && (
-            <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <span>
-                Nominal cukup besar — pesanan tetap dapat diajukan dan PIC / Agen akan mengonfirmasi ketersediaan atau menawarkan sistem Deposit Berjangka.
-              </span>
-            </div>
-          )}
 
           {/* Optional Term Deposit Request */}
           <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
@@ -1065,6 +1066,8 @@ export function BuyerView({
                 role="pembeli"
                 businessName={businessName}
                 supportPhone={supportPhone}
+                pendingPaymentTotalIdr={pendingPaymentByOrder.get(o.id) || 0}
+                onPayOrder={(ord) => setPayOrder(ord)}
                 onViewProof={(ord) => setViewProofOrder(ord)}
                 onOpenChat={(ord) => setChatOrder(ord)}
                 onOpenLiveLocation={(ord) => setMapOrder(ord)}
@@ -1151,6 +1154,15 @@ export function BuyerView({
             notify('Titik lokasi Google Maps berhasil dipilih.', 'success');
           }}
           onClose={() => setShowLocationPicker(false)}
+        />
+      )}
+      {payOrder && customer && (
+        <OrderPaymentModal
+          buyer={user}
+          customer={customer}
+          order={payOrder}
+          banks={banks}
+          onClose={() => setPayOrder(null)}
         />
       )}
     </div>

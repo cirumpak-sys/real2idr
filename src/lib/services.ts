@@ -14,7 +14,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { createAuthUserAsAdmin, db, handleFirestoreError, OperationType } from '../firebase';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   LIMITS,
@@ -115,6 +115,36 @@ export async function fetchPublicContact(): Promise<PublicContact | null> {
   }
 }
 
+const PENDING_BUYER_KEY_PREFIX = 'hamra_pending_buyer_';
+
+export function savePendingBuyerSignup(uid: string, name: string, phone: string): void {
+  try {
+    window.localStorage.setItem(
+      `${PENDING_BUYER_KEY_PREFIX}${uid}`,
+      JSON.stringify({ name: clip(name, LIMITS.NAME_MAX), phone: normalizePhone(phone) })
+    );
+  } catch {
+    // Ignore storage errors (e.g. private browsing)
+  }
+}
+
+export function consumePendingBuyerSignup(uid: string): { name: string; phone: string } | null {
+  try {
+    const key = `${PENDING_BUYER_KEY_PREFIX}${uid}`;
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    window.localStorage.removeItem(key);
+    const parsed = JSON.parse(raw) as { name?: string; phone?: string };
+    if (!parsed?.name && !parsed?.phone) return null;
+    return {
+      name: clip(parsed.name || '', LIMITS.NAME_MAX),
+      phone: normalizePhone(parsed.phone || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
   const userRef = doc(db, 'users', authUser.uid);
   const emailRaw = clip(authUser.email || '', 200);
@@ -124,8 +154,18 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
   let snap;
   try {
     snap = await getDoc(userRef);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `users/${authUser.uid}`);
+  } catch (firstErr) {
+    const msg = firstErr instanceof Error ? firstErr.message.toLowerCase() : String(firstErr).toLowerCase();
+    if (msg.includes('offline') || msg.includes('unavailable') || msg.includes('network')) {
+      await new Promise((r) => setTimeout(r, 1200));
+      try {
+        snap = await getDoc(userRef);
+      } catch (retryErr) {
+        handleFirestoreError(retryErr, OperationType.GET, `users/${authUser.uid}`);
+      }
+    } else {
+      handleFirestoreError(firstErr, OperationType.GET, `users/${authUser.uid}`);
+    }
   }
 
   if (snap.exists()) {
@@ -279,20 +319,18 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
     }
   }
 
-  // Closed invite-only login: reject unregistered emails cleanly before creating any profile doc
+  // Check pre-registered staff/investor/admin/buyer invite; otherwise verified new emails self-register as 'pembeli'
   const invite = !isBootstrap && authUser.emailVerified ? await fetchActiveInviteForEmail(emailLower) : null;
-  if (!isBootstrap && !invite) {
-    throw new Error(`UNREGISTERED_EMAIL:${emailLower || emailRaw}`);
-  }
+  const pendingBuyer = consumePendingBuyerSignup(authUser.uid);
 
   try {
     const displayName = clip(
-      invite?.name || authUser.displayName || emailRaw.split('@')[0] || 'Pengguna Baru',
+      invite?.name || pendingBuyer?.name || authUser.displayName || emailRaw.split('@')[0] || 'Pembeli Baru',
       LIMITS.NAME_MAX
     );
     const photoURL = authUser.photoURL ? clip(authUser.photoURL, 500) : null;
-    const role: UserRole = isBootstrap ? 'admin' : invite!.role;
-    const phone = invite?.phone ? normalizePhone(invite.phone) : '';
+    const role: UserRole = isBootstrap ? 'admin' : invite ? invite.role : 'pembeli';
+    const phone = invite?.phone ? normalizePhone(invite.phone) : pendingBuyer?.phone || '';
 
     let linkedCustomerId: string | null = null;
     if (invite && invite.role === 'pembeli' && invite.customerId) {
@@ -362,12 +400,28 @@ export async function ensureUserProfile(authUser: User): Promise<UserProfile> {
     await batch.commit();
 
     const freshSnap = await getDoc(userRef);
-    const profile = freshSnap.data() as UserProfile;
+    let profile = freshSnap.data() as UserProfile;
+
+    // Auto-create/link buyer customer profile if they registered via Email/Password form with WhatsApp number
+    if (
+      role === 'pembeli' &&
+      !linkedCustomerId &&
+      pendingBuyer?.phone &&
+      isValidNormalizedPhone(pendingBuyer.phone)
+    ) {
+      try {
+        const custId = await selfLinkBuyerProfile(profile, displayName, pendingBuyer.phone);
+        profile = { ...profile, customerId: custId, phone: custId };
+      } catch {
+        // Non-blocking: buyer can finish linking on the BuyerView activation card
+      }
+    }
+
     await writeAudit(
       profile,
       'auth',
-      role === 'pembeli' ? 'Aktivasi Akun Pembeli' : 'Aktivasi Akun Staf',
-      `${profile.name} (${profile.email}) masuk pertama kali sebagai ${role === 'sales' ? 'PIC / Agen' : role}.`,
+      role === 'pembeli' ? (invite ? 'Aktivasi Akun Pembeli' : 'Pendaftaran Pembeli Baru') : 'Aktivasi Akun Staf',
+      `${profile.name} (${profile.email}) ${invite ? 'masuk pertama kali' : 'mendaftar mandiri'} sebagai ${role === 'sales' ? 'PIC / Agen' : role}.`,
       profile.uid
     );
     return profile;
@@ -413,6 +467,7 @@ export async function seedInitialConfig(admin: UserProfile): Promise<void> {
         businessName: 'Hamra Exchange',
         supportPhone: '',
         cashSarBalance: 0,
+        cashIdrBalance: 0,
         cashSarUpdatedAt: null,
         cashSarUpdatedBy: null,
         updatedBy: admin.uid,
@@ -499,7 +554,7 @@ export async function createOrderWithAutoCustomer(
   const buyerPhone = normalizePhone(input.buyerPhone);
   const buyerEmailRaw = (input.buyerEmail || '').trim().toLowerCase();
   if (buyerEmailRaw && !isValidEmailFormat(buyerEmailRaw)) {
-    throw new Error('Format email Google pembeli tidak valid (contoh: nama@gmail.com).');
+    throw new Error('Format email pembeli tidak valid (contoh: nama@gmail.com).');
   }
   const nominal = Number(input.nominal);
   const kurs = Number(input.kurs);
@@ -743,6 +798,101 @@ export async function createOrderWithAutoCustomer(
   }
 }
 
+export interface AssignPaymentBanksInput {
+  splits: { bank: BankAccount; amount: number }[];
+  note?: string;
+  moveToProcessing?: boolean;
+}
+
+/**
+ * Allows Admin to assign 1–5 active company bank accounts (with split IDR amounts to avoid transfer limits)
+ * to a buyer's order, optionally transitioning the order from `pending` to `processing` in the same step.
+ */
+export async function assignOrderPaymentBanks(
+  admin: UserProfile,
+  order: OrderRecord,
+  input: AssignPaymentBanksInput
+): Promise<void> {
+  if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat menetapkan rekening pembayaran.');
+  if (order.status === 'completed' || order.status === 'cancelled') {
+    throw new Error('Tidak dapat mengubah rekening pembayaran pada pesanan yang sudah selesai atau dibatalkan.');
+  }
+  if (
+    order.paymentStatus === 'verified' ||
+    order.paymentStatus === 'paid_balance' ||
+    order.paymentStatus === 'refunded' ||
+    Math.max(0, Number(order.verifiedPaidIdr || 0)) >= Number(order.equivalentIdr || 0)
+  ) {
+    throw new Error('Pesanan ini sudah lunas / terverifikasi atau sudah direfund.');
+  }
+  if (!input.splits.length || input.splits.length > 5) {
+    throw new Error('Pilih antara 1 hingga 5 rekening pembayaran.');
+  }
+
+  const seen = new Set<string>();
+  const assignedPaymentBanks: BankSplitEntry[] = [];
+  let totalAllocated = 0;
+
+  for (const s of input.splits) {
+    if (!s.bank.active) {
+      throw new Error(`Rekening ${s.bank.bankName} (${s.bank.bankAccount}) sedang nonaktif.`);
+    }
+    if (seen.has(s.bank.id)) {
+      throw new Error(`Rekening ${s.bank.bankName} dipilih lebih dari sekali.`);
+    }
+    seen.add(s.bank.id);
+    const amt = Math.round(Number(s.amount));
+    if (!Number.isFinite(amt) || amt <= 0 || amt > LIMITS.MAX_AMOUNT_IDR) {
+      throw new Error(`Nominal untuk ${s.bank.bankName} harus lebih dari Rp 0.`);
+    }
+    totalAllocated += amt;
+    assignedPaymentBanks.push({
+      bankId: s.bank.id,
+      bankName: clip(s.bank.bankName, LIMITS.BANK_NAME_MAX),
+      bankAccount: clip(s.bank.bankAccount, LIMITS.BANK_ACCOUNT_MAX),
+      bankHolder: clip(s.bank.bankHolder, LIMITS.BANK_HOLDER_MAX),
+      amount: amt,
+      proofId: null,
+    });
+  }
+
+  if (totalAllocated <= 0 || totalAllocated > LIMITS.MAX_AMOUNT_IDR) {
+    throw new Error('Total alokasi nominal rekening tidak valid.');
+  }
+
+  const nextStatus: OrderStatus =
+    input.moveToProcessing && order.status === 'pending' ? 'processing' : order.status;
+  const cleanNote = clip(input.note || '', 400);
+  const nextStatusTransfer: TransferStatus =
+    order.statusTransfer === 'lunas'
+      ? 'lunas'
+      : assignedPaymentBanks.length > 1
+        ? 'mix'
+        : order.statusTransfer;
+
+  try {
+    await updateDoc(doc(db, 'orders', order.id), {
+      assignedPaymentBanks,
+      paymentInstructionNote: cleanNote || null,
+      status: nextStatus,
+      statusTransfer: nextStatusTransfer,
+      updatedAt: serverTimestamp(),
+    });
+    const summary = assignedPaymentBanks
+      .map((b) => `${b.bankName} ${b.bankAccount} (Rp ${b.amount.toLocaleString('id-ID')})`)
+      .join(' + ');
+    await writeAudit(
+      admin,
+      'payment',
+      'Berikan Rekening Pembayaran',
+      `${order.id} · ${assignedPaymentBanks.length} rekening: ${summary}${nextStatus !== order.status ? ` (Status → ${nextStatus})` : ''}.`,
+      order.id
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `orders/${order.id}`);
+  }
+}
+
 export async function assignOrderSender(
   admin: UserProfile,
   order: OrderRecord,
@@ -792,12 +942,26 @@ export async function transitionOrderStatus(
       }
 
       let refundAmount = 0;
-      if (nextStatus === 'cancelled' && order.paymentStatus === 'paid_balance' && order.paidFromBalanceIdr > 0) {
+      let refundSource = '';
+      if (nextStatus === 'cancelled') {
+        const paidBal =
+          order.paymentStatus === 'paid_balance' ? Math.max(0, Number(order.paidFromBalanceIdr || 0)) : 0;
+        const verifiedTransfer = Math.max(0, Number(order.verifiedPaidIdr || 0));
+        refundAmount = paidBal + verifiedTransfer;
+        if (paidBal > 0 && verifiedTransfer > 0) {
+          refundSource = 'saldo & transfer terverifikasi';
+        } else if (verifiedTransfer > 0) {
+          refundSource = 'pembayaran transfer terverifikasi';
+        } else if (paidBal > 0) {
+          refundSource = 'saldo';
+        }
+      }
+
+      if (nextStatus === 'cancelled' && refundAmount > 0) {
         const custRef = doc(db, 'customers', order.customerId);
         const custSnap = await trx.get(custRef);
         if (!custSnap.exists()) throw new Error('Data pelanggan tidak ditemukan untuk refund.');
         const cust = custSnap.data() as CustomerRecord;
-        refundAmount = order.paidFromBalanceIdr;
 
         trx.update(custRef, {
           balanceIdr: Number(cust.balanceIdr || 0) + refundAmount,
@@ -813,7 +977,7 @@ export async function transitionOrderStatus(
           amount: refundAmount,
           method: 'saldo',
           status: 'approved',
-          note: `Refund otomatis pembatalan order ${order.id}`,
+          note: `Refund otomatis pembatalan order ${order.id} (${refundSource})`,
           rejectReason: null,
           orderId: order.id,
           proofId: null,
@@ -830,7 +994,9 @@ export async function transitionOrderStatus(
 
       trx.update(orderRef, {
         status: nextStatus,
-        ...(refundAmount > 0 ? { paymentStatus: 'refunded', paidFromBalanceIdr: 0 } : {}),
+        ...(refundAmount > 0
+          ? { paymentStatus: 'refunded', paidFromBalanceIdr: 0, verifiedPaidIdr: 0 }
+          : {}),
         updatedAt: serverTimestamp(),
       });
       return refundAmount;
@@ -840,7 +1006,7 @@ export async function transitionOrderStatus(
       admin,
       'order',
       'Ubah Status Pesanan',
-      `${orderId} → ${nextStatus}${refundedIdr > 0 ? ` (Refund otomatis Rp ${refundedIdr.toLocaleString('id-ID')})` : ''}`,
+      `${orderId} → ${nextStatus}${refundedIdr > 0 ? ` (Refund otomatis ke saldo Rp ${refundedIdr.toLocaleString('id-ID')})` : ''}`,
       orderId
     );
     return { refundedIdr };
@@ -1249,16 +1415,38 @@ export async function submitMultiBankDepositRequest(
   method: TxMethod,
   note: string,
   sharedProof: { dataUrl: string; mimeType: 'image/jpeg' } | null,
-  idempotencyKey: string
+  idempotencyKey: string,
+  orderId?: string | null
 ): Promise<string> {
   if (!buyer.customerId || customer.linkedUid !== buyer.uid) {
-    throw new Error('Akun Google Anda belum terhubung ke profil pembeli. Hubungi Admin.');
+    throw new Error('Akun Anda belum terhubung ke profil pembeli. Hubungi Admin.');
   }
   if (!['transfer', 'ewallet', 'cash'].includes(method)) {
     throw new Error('Metode deposit tidak valid.');
   }
   if (!splitsInput.length || splitsInput.length > 5) {
     throw new Error('Pilih antara 1 hingga 5 rekening tujuan transfer.');
+  }
+
+  const cleanOrderId = orderId ? clip(orderId, 64) : null;
+  const txType: 'deposit' | 'order_payment' = cleanOrderId ? 'order_payment' : 'deposit';
+
+  if (cleanOrderId) {
+    const orderSnap = await getDoc(doc(db, 'orders', cleanOrderId));
+    if (!orderSnap.exists()) {
+      throw new Error('Pesanan tidak ditemukan.');
+    }
+    const targetOrder = orderSnap.data() as OrderRecord;
+    if (targetOrder.status === 'cancelled') {
+      throw new Error('Pesanan sudah dibatalkan sehingga pembayaran tidak dapat dikirim.');
+    }
+    if (
+      targetOrder.paymentStatus === 'verified' ||
+      targetOrder.paymentStatus === 'paid_balance' ||
+      targetOrder.paymentStatus === 'refunded'
+    ) {
+      throw new Error('Pembayaran pesanan ini sudah terverifikasi / lunas atau sudah direfund.');
+    }
   }
 
   const seenBanks = new Set<string>();
@@ -1282,12 +1470,12 @@ export async function submitMultiBankDepositRequest(
   }
 
   if (totalAmount <= 0 || totalAmount > LIMITS.MAX_DEPOSIT_IDR) {
-    throw new Error(`Total deposit harus antara Rp 1 dan Rp ${LIMITS.MAX_DEPOSIT_IDR.toLocaleString('id-ID')}.`);
+    throw new Error(`Total transfer harus antara Rp 1 dan Rp ${LIMITS.MAX_DEPOSIT_IDR.toLocaleString('id-ID')}.`);
   }
 
   const firstProofSource = sharedProof || normalizedSplits.find((s) => Boolean(s.proof))?.proof || null;
   if (!firstProofSource) {
-    throw new Error('Unggah minimal 1 bukti transfer sebelum mengirim permintaan deposit.');
+    throw new Error('Unggah minimal 1 bukti transfer sebelum mengirim konfirmasi.');
   }
 
   const txId = makeId('TX');
@@ -1308,7 +1496,7 @@ export async function submitMultiBankDepositRequest(
         buyerUid: buyer.uid,
         salesId: null,
         senderId: null,
-        orderId: null,
+        orderId: cleanOrderId,
         createdAt: serverTimestamp(),
       });
     }
@@ -1327,7 +1515,7 @@ export async function submitMultiBankDepositRequest(
           buyerUid: buyer.uid,
           salesId: null,
           senderId: null,
-          orderId: null,
+          orderId: cleanOrderId,
           createdAt: serverTimestamp(),
         });
         if (!fallbackProofId) fallbackProofId = itemProofId;
@@ -1357,8 +1545,11 @@ export async function submitMultiBankDepositRequest(
       .map((s) => `${s.bankName} ${s.bankAccount} (Rp ${s.amount.toLocaleString('id-ID')})`)
       .join(' + ');
 
-    const defaultNote =
-      finalSplits.length > 1
+    const defaultNote = cleanOrderId
+      ? finalSplits.length > 1
+        ? `Pembayaran order ${cleanOrderId} multi-rekening (${finalSplits.length} bank)`
+        : `Pembayaran order ${cleanOrderId} via ${method}`
+      : finalSplits.length > 1
         ? `Deposit multi-rekening (${finalSplits.length} bank) via ${method}`
         : `Deposit via ${method}`;
 
@@ -1367,14 +1558,14 @@ export async function submitMultiBankDepositRequest(
       customerId: customer.id,
       buyerUid: buyer.uid,
       userName: clip(customer.name, LIMITS.NAME_MAX),
-      type: 'deposit',
+      type: txType,
       direction: 'credit',
       amount: totalAmount,
       method,
       status: 'pending',
       note: clip(note || defaultNote, LIMITS.NOTE_MAX),
       rejectReason: null,
-      orderId: null,
+      orderId: cleanOrderId,
       proofId: primaryProofId,
       bankId: primaryBank.id,
       bankSnapshot: {
@@ -1396,8 +1587,12 @@ export async function submitMultiBankDepositRequest(
     await writeAudit(
       buyer,
       'payment',
-      finalSplits.length > 1 ? 'Ajukan Deposit Multi-Rekening' : 'Ajukan Deposit',
-      `${customer.name} mengajukan deposit Rp ${totalAmount.toLocaleString('id-ID')} ke ${bankSummary}.`,
+      cleanOrderId
+        ? 'Kirim Bukti Pembayaran Order'
+        : finalSplits.length > 1
+          ? 'Ajukan Deposit Multi-Rekening'
+          : 'Ajukan Deposit',
+      `${customer.name} mengirim ${cleanOrderId ? `pembayaran ${cleanOrderId}` : 'deposit'} Rp ${totalAmount.toLocaleString('id-ID')} ke ${bankSummary}.`,
       txId
     );
     return txId;
@@ -1493,9 +1688,61 @@ export async function submitAdminMultiBankDeposit(
       if (!custSnap.exists()) throw new Error('Data pembeli tidak ditemukan.');
       const cust = custSnap.data() as CustomerRecord;
 
+      let orderData: OrderRecord | null = null;
+      if (input.mode === 'order_payment' && cleanOrderId) {
+        const orderSnap = await trx.get(doc(db, 'orders', cleanOrderId));
+        if (!orderSnap.exists()) {
+          throw new Error('Pesanan yang dipilih tidak ditemukan.');
+        }
+        orderData = orderSnap.data() as OrderRecord;
+        if (orderData.customerId !== cust.id) {
+          throw new Error('Pesanan tersebut bukan milik pembeli yang dipilih.');
+        }
+        if (orderData.status === 'cancelled') {
+          throw new Error('Pesanan sudah dibatalkan. Catat dana masuk sebagai Deposit saldo jika diperlukan.');
+        }
+        if (
+          orderData.paymentStatus === 'paid_balance' ||
+          orderData.paymentStatus === 'verified' ||
+          orderData.paymentStatus === 'refunded'
+        ) {
+          throw new Error('Pesanan ini sudah lunas / terverifikasi atau sudah direfund.');
+        }
+        const remainingIdr = Math.max(
+          0,
+          Number(orderData.equivalentIdr || 0) - Math.max(0, Number(orderData.verifiedPaidIdr || 0))
+        );
+        if (totalAmount > remainingIdr) {
+          throw new Error(
+            `Nominal melebihi sisa tagihan pesanan (Sisa: Rp ${remainingIdr.toLocaleString('id-ID')}). Catat kelebihannya sebagai Deposit saldo pembeli.`
+          );
+        }
+      }
+
       if (input.mode === 'deposit') {
         trx.update(custRef, {
           balanceIdr: Number(cust.balanceIdr || 0) + totalAmount,
+          updatedAt: serverTimestamp(),
+        });
+      } else if (orderData) {
+        const nextVerified = Math.min(
+          Number(orderData.equivalentIdr || 0),
+          Math.max(0, Number(orderData.verifiedPaidIdr || 0)) + totalAmount
+        );
+        const isFullyPaid = nextVerified >= Number(orderData.equivalentIdr || 0);
+        const nextPaymentStatus = isFullyPaid ? 'verified' : 'unpaid';
+        const nextTransferStatus: TransferStatus = isFullyPaid
+          ? 'lunas'
+          : bankSplits.length > 1 || (orderData.assignedPaymentBanks?.length || 0) > 1
+            ? 'mix'
+            : 'cicilan';
+        trx.update(doc(db, 'orders', orderData.id), {
+          verifiedPaidIdr: nextVerified,
+          paymentStatus: nextPaymentStatus,
+          statusTransfer: nextTransferStatus,
+          ...(orderData.isTermDeposit
+            ? { termDepositStatus: isFullyPaid ? 'settled' : 'partial' }
+            : {}),
           updatedAt: serverTimestamp(),
         });
       }
@@ -1558,33 +1805,131 @@ export async function submitAdminMultiBankDeposit(
   }
 }
 
+export interface ReviewPaymentResult {
+  type: TransactionRecord['type'];
+  orderId: string | null;
+  isFullyPaid: boolean;
+  verifiedPaidIdr: number;
+  excessIdr: number;
+}
+
 export async function reviewDepositRequest(
   admin: UserProfile,
   txId: string,
   decision: 'approved' | 'rejected',
   rejectReason?: string
-): Promise<void> {
-  if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat memverifikasi deposit.');
+): Promise<ReviewPaymentResult> {
+  if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat memverifikasi pembayaran.');
   const txRef = doc(db, 'transactions', txId);
+  const overpayTxId = makeId('TX');
 
   try {
     const info = await runTransaction(db, async (trx) => {
       const txSnap = await trx.get(txRef);
       if (!txSnap.exists()) throw new Error('Transaksi tidak ditemukan.');
       const tx = txSnap.data() as TransactionRecord;
-      if (tx.type !== 'deposit' || tx.status !== 'pending') {
+      if ((tx.type !== 'deposit' && tx.type !== 'order_payment') || tx.status !== 'pending') {
         throw new Error('Transaksi ini sudah diproses sebelumnya.');
       }
 
+      let isFullyPaid = false;
+      let nextVerifiedPaidIdr = 0;
+      let excessIdr = 0;
+
       if (decision === 'approved') {
-        const custRef = doc(db, 'customers', tx.customerId);
-        const custSnap = await trx.get(custRef);
-        if (!custSnap.exists()) throw new Error('Data pembeli tidak ditemukan.');
-        const cust = custSnap.data() as CustomerRecord;
-        trx.update(custRef, {
-          balanceIdr: Number(cust.balanceIdr || 0) + Number(tx.amount),
-          updatedAt: serverTimestamp(),
-        });
+        if (tx.type === 'deposit') {
+          const custRef = doc(db, 'customers', tx.customerId);
+          const custSnap = await trx.get(custRef);
+          if (!custSnap.exists()) throw new Error('Data pembeli tidak ditemukan.');
+          const cust = custSnap.data() as CustomerRecord;
+          trx.update(custRef, {
+            balanceIdr: Number(cust.balanceIdr || 0) + Number(tx.amount),
+            updatedAt: serverTimestamp(),
+          });
+        } else if (tx.type === 'order_payment' && tx.orderId) {
+          const orderRef = doc(db, 'orders', tx.orderId);
+          const orderSnap = await trx.get(orderRef);
+          if (!orderSnap.exists()) throw new Error('Data pesanan terkait tidak ditemukan.');
+          const order = orderSnap.data() as OrderRecord;
+          if (order.status === 'cancelled') {
+            throw new Error('Pesanan sudah dibatalkan sehingga pembayaran tidak dapat diverifikasi.');
+          }
+          if (
+            order.paymentStatus === 'paid_balance' ||
+            order.paymentStatus === 'verified' ||
+            order.paymentStatus === 'refunded'
+          ) {
+            throw new Error(
+              'Pesanan ini sudah lunas / terverifikasi atau sudah direfund. Tolak bukti duplikat ini atau catat sebagai Deposit saldo.'
+            );
+          }
+
+          const orderTotal = Math.max(0, Number(order.equivalentIdr || 0));
+          const rawTotal = Math.max(0, Number(order.verifiedPaidIdr || 0)) + Number(tx.amount);
+          excessIdr = rawTotal > orderTotal ? Math.round(rawTotal - orderTotal) : 0;
+          nextVerifiedPaidIdr = Math.min(orderTotal, rawTotal);
+          isFullyPaid = nextVerifiedPaidIdr >= orderTotal;
+          const nextPaymentStatus = isFullyPaid ? 'verified' : 'unpaid';
+          const nextTransferStatus: TransferStatus = isFullyPaid
+            ? 'lunas'
+            : (order.assignedPaymentBanks?.length || 0) > 1 || (tx.bankSplits?.length || 0) > 1
+              ? 'mix'
+              : 'cicilan';
+
+          // Read customer doc BEFORE any writes if we need to credit overpayment
+          let overpayCust: CustomerRecord | null = null;
+          const overpayCustRef = doc(db, 'customers', tx.customerId);
+          if (excessIdr > 0) {
+            const overpayCustSnap = await trx.get(overpayCustRef);
+            if (!overpayCustSnap.exists()) {
+              throw new Error('Data pembeli tidak ditemukan untuk mengkreditkan kelebihan pembayaran.');
+            }
+            overpayCust = overpayCustSnap.data() as CustomerRecord;
+          }
+
+          trx.update(orderRef, {
+            verifiedPaidIdr: nextVerifiedPaidIdr,
+            paymentStatus: nextPaymentStatus,
+            statusTransfer: nextTransferStatus,
+            ...(order.isTermDeposit
+              ? { termDepositStatus: isFullyPaid ? 'settled' : 'partial' }
+              : {}),
+            updatedAt: serverTimestamp(),
+          });
+
+          if (excessIdr > 0 && overpayCust) {
+            trx.update(overpayCustRef, {
+              balanceIdr: Number(overpayCust.balanceIdr || 0) + excessIdr,
+              updatedAt: serverTimestamp(),
+            });
+            trx.set(doc(db, 'transactions', overpayTxId), {
+              id: overpayTxId,
+              customerId: tx.customerId,
+              buyerUid: tx.buyerUid || overpayCust.linkedUid || null,
+              userName: tx.userName,
+              type: 'deposit',
+              direction: 'credit',
+              amount: excessIdr,
+              method: tx.method,
+              status: 'approved',
+              note: clip(
+                `Kelebihan pembayaran order ${order.id} (ref ${tx.id}) otomatis masuk ke saldo`,
+                LIMITS.NOTE_MAX
+              ),
+              rejectReason: null,
+              orderId: null,
+              proofId: null,
+              bankId: tx.bankId || null,
+              bankSnapshot: tx.bankSnapshot || null,
+              idempotencyKey: `OVERPAY-${tx.id}`,
+              createdBy: admin.uid,
+              reviewedBy: admin.uid,
+              reviewedAt: serverTimestamp(),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
         trx.update(txRef, {
           status: 'approved',
           reviewedBy: admin.uid,
@@ -1602,16 +1947,36 @@ export async function reviewDepositRequest(
           updatedAt: serverTimestamp(),
         });
       }
-      return { userName: tx.userName, amount: tx.amount };
+      return {
+        userName: tx.userName,
+        amount: tx.amount,
+        type: tx.type,
+        orderId: tx.orderId || null,
+        isFullyPaid,
+        verifiedPaidIdr: nextVerifiedPaidIdr,
+        excessIdr,
+      };
     });
 
+    const label = info.type === 'order_payment' ? 'Pembayaran Order' : 'Deposit';
     await writeAudit(
       admin,
       'payment',
-      decision === 'approved' ? 'Setujui Deposit' : 'Tolak Deposit',
-      `${info.userName} · Rp ${info.amount.toLocaleString('id-ID')}${decision === 'rejected' && rejectReason ? ` (${rejectReason})` : ''}`,
+      decision === 'approved'
+        ? info.isFullyPaid
+          ? 'Pembayaran Terverifikasi (Lunas)'
+          : `Setujui ${label}`
+        : `Tolak ${label}`,
+      `${info.userName}${info.orderId ? ` · ${info.orderId}` : ''} · Rp ${info.amount.toLocaleString('id-ID')}${info.isFullyPaid ? ' · Status: Pembayaran Terverifikasi' : ''}${info.excessIdr > 0 ? ` · Kelebihan Rp ${info.excessIdr.toLocaleString('id-ID')} masuk saldo` : ''}${decision === 'rejected' && rejectReason ? ` (${rejectReason})` : ''}`,
       txId
     );
+    return {
+      type: info.type,
+      orderId: info.orderId,
+      isFullyPaid: info.isFullyPaid,
+      verifiedPaidIdr: info.verifiedPaidIdr,
+      excessIdr: info.excessIdr,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `transactions/${txId}`);
   }
@@ -1823,9 +2188,16 @@ export async function saveGlobalSettings(
   }
 
   try {
+    const settingsRef = doc(db, 'settings', 'global');
+    const existingSnap = await getDoc(settingsRef);
+    const existingSar = existingSnap.exists()
+      ? Math.max(0, Number((existingSnap.data() as GlobalSettings).cashSarBalance ?? 0))
+      : 0;
+    const syncedCashIdr = Math.round(existingSar * defaultKurs);
+
     const batch = writeBatch(db);
     batch.set(
-      doc(db, 'settings', 'global'),
+      settingsRef,
       {
         commissionEnabled,
         commissionRate,
@@ -1833,6 +2205,7 @@ export async function saveGlobalSettings(
         costKurs,
         businessName,
         supportPhone,
+        ...(existingSnap.exists() ? { cashIdrBalance: syncedCashIdr } : {}),
         updatedBy: admin.uid,
         updatedAt: serverTimestamp(),
       },
@@ -2105,6 +2478,198 @@ export async function addOrInviteStaffMember(
   }
 }
 
+export interface CreateAccountWithPasswordResult {
+  uid: string;
+  email: string;
+  name: string;
+  phone: string;
+  role: 'admin' | 'sales' | 'pengirim' | 'pembeli' | 'investor';
+  password: string;
+  customerCreated: boolean;
+}
+
+/**
+ * Admin creates a real Email + Password Firebase Auth account for Kurir, PIC/Agen, Investor, Admin, or Pembeli
+ * without logging out the current Admin session.
+ */
+export async function createAccountByAdminWithPassword(
+  admin: UserProfile,
+  input: {
+    name: string;
+    email: string;
+    password: string;
+    phone: string;
+    role: 'admin' | 'sales' | 'pengirim' | 'pembeli' | 'investor';
+    investorCapitalIdr?: number | null;
+    investorSharePercent?: number | null;
+  },
+  existingUsers: UserProfile[]
+): Promise<CreateAccountWithPasswordResult> {
+  if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat membuat akun baru.');
+  const name = clip(input.name, LIMITS.NAME_MAX);
+  const emailLower = input.email.trim().toLowerCase();
+  const password = input.password;
+  const phoneRaw = input.phone.trim();
+  const phone = phoneRaw ? normalizePhone(phoneRaw) : '';
+  const invCap =
+    input.role === 'investor' && input.investorCapitalIdr !== undefined && input.investorCapitalIdr !== null
+      ? Math.min(500_000_000_000, Math.max(0, Math.round(Number(input.investorCapitalIdr) || 0)))
+      : null;
+  const invShare =
+    input.role === 'investor' && input.investorSharePercent !== undefined && input.investorSharePercent !== null
+      ? Math.min(100, Math.max(0, Number(input.investorSharePercent) || 0))
+      : null;
+
+  if (!name) throw new Error('Nama lengkap wajib diisi.');
+  if (!isValidEmailFormat(emailLower)) {
+    throw new Error('Format email tidak valid (contoh: nama@gmail.com).');
+  }
+  if (!password || password.length < 6) {
+    throw new Error('Password awal wajib minimal 6 karakter.');
+  }
+  if (phoneRaw && !isValidNormalizedPhone(phone)) {
+    throw new Error('No. WhatsApp tidak valid (8-18 digit angka, contoh: 081234567890).');
+  }
+  if (input.role === 'pembeli' && !phone) {
+    throw new Error('No. WhatsApp wajib diisi untuk Pembeli.');
+  }
+  if (emailLower === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
+    throw new Error('Email ini sudah terdaftar sebagai Admin utama.');
+  }
+  if (existingUsers.some((u) => u.email.trim().toLowerCase() === emailLower)) {
+    throw new Error('Email ini sudah memiliki profil aktif. Kosongkan password atau gunakan tombol Atur Akses untuk mengubah peran.');
+  }
+
+  // Create Firebase Auth account on isolated secondary app so Admin stays logged in
+  const createdAuth = await createAuthUserAsAdmin(name, emailLower, password);
+
+  try {
+    const batch = writeBatch(db);
+    let resolvedCustomerId: string | null = null;
+    let customerCreated = false;
+
+    if (input.role === 'pembeli' && phone && isValidNormalizedPhone(phone)) {
+      resolvedCustomerId = phone;
+      const custRef = doc(db, 'customers', phone);
+      const custSnap = await getDoc(custRef);
+      if (!custSnap.exists()) {
+        batch.set(custRef, {
+          id: phone,
+          name,
+          phone,
+          email: emailLower,
+          linkedUid: createdAuth.uid,
+          assignedSalesId: admin.uid,
+          assignedSalesName: admin.name,
+          balanceIdr: 0,
+          totalOrders: 0,
+          totalVolumeIdr: 0,
+          firstOrderId: null,
+          autoRegistered: false,
+          notes: 'Dibuat dari halaman Admin dengan Email & Password.',
+          active: true,
+          createdBy: admin.uid,
+          lastOrderAt: null,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        customerCreated = true;
+      } else if (!(custSnap.data() as CustomerRecord).linkedUid) {
+        batch.update(custRef, {
+          name,
+          email: emailLower,
+          linkedUid: createdAuth.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    batch.set(doc(db, 'users', createdAuth.uid), {
+      uid: createdAuth.uid,
+      name,
+      email: emailLower,
+      phone,
+      role: input.role,
+      customerId: input.role === 'pembeli' ? resolvedCustomerId : null,
+      ...(input.role === 'investor'
+        ? {
+            investorCapitalIdr: invCap,
+            investorSharePercent: invShare,
+          }
+        : {}),
+      active: true,
+      photoURL: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (input.role === 'admin') {
+      batch.set(doc(db, 'admins', createdAuth.uid), {
+        uid: createdAuth.uid,
+        email: emailLower,
+        grantedAt: serverTimestamp(),
+        grantedBy: admin.uid,
+      });
+    }
+
+    if (input.role === 'admin' || input.role === 'sales' || input.role === 'pengirim') {
+      batch.set(doc(db, 'staffDirectory', createdAuth.uid), {
+        uid: createdAuth.uid,
+        name,
+        role: input.role,
+        phone,
+        active: true,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    // Mirror to staffInvites for consistent audit/lookup
+    batch.set(doc(db, 'staffInvites', emailLower), {
+      email: emailLower,
+      name,
+      phone,
+      role: input.role,
+      customerId: input.role === 'pembeli' ? resolvedCustomerId : null,
+      investorCapitalIdr: invCap,
+      investorSharePercent: invShare,
+      active: true,
+      invitedBy: admin.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+    const roleLabel =
+      input.role === 'admin'
+        ? 'Admin'
+        : input.role === 'sales'
+          ? 'PIC / Agen'
+          : input.role === 'pengirim'
+            ? 'Pengirim'
+            : input.role === 'investor'
+              ? 'Investor'
+              : 'Pembeli';
+    await writeAudit(
+      admin,
+      'user',
+      'Buat Akun Email & Password',
+      `${name} (${emailLower}) dibuat sebagai ${roleLabel} langsung dari halaman Admin.`,
+      createdAuth.uid
+    );
+    return {
+      uid: createdAuth.uid,
+      email: emailLower,
+      name,
+      phone,
+      role: input.role,
+      password,
+      customerCreated,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${createdAuth.uid}`);
+  }
+}
+
 export async function deleteStaffInvite(actor: UserProfile, invite: StaffInviteRecord): Promise<void> {
   const canDelete =
     actor.role === 'admin' ||
@@ -2114,9 +2679,92 @@ export async function deleteStaffInvite(actor: UserProfile, invite: StaffInviteR
   }
   try {
     await deleteDoc(doc(db, 'staffInvites', invite.email));
-    await writeAudit(actor, 'user', 'Hapus Undangan Email', `${invite.name} (${invite.email}) dihapus.`, invite.email);
+    await writeAudit(actor, 'user', 'Batalkan / Hapus Undangan', `${invite.name} (${invite.email}) dihapus.`, invite.email);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `staffInvites/${invite.email}`);
+  }
+}
+
+/**
+ * Rejects a registered/pending user account by deactivating it (`active: false`),
+ * revoking admin/staff directory markers, and clearing any pending email invite.
+ * Using `active: false` ensures the user cannot auto-recreate an active profile on next login.
+ */
+export async function rejectUserRegistration(
+  admin: UserProfile,
+  target: UserProfile,
+  reason?: string
+): Promise<void> {
+  if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat menangguhkan akun pengguna.');
+  if (target.uid === admin.uid) throw new Error('Anda tidak dapat menangguhkan atau menonaktifkan akun Anda sendiri.');
+  if (target.email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL) {
+    throw new Error('Akun admin utama tidak dapat ditangguhkan atau dinonaktifkan.');
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', target.uid), {
+      active: false,
+      updatedAt: serverTimestamp(),
+    });
+    batch.delete(doc(db, 'admins', target.uid));
+    batch.delete(doc(db, 'staffDirectory', target.uid));
+    const targetEmailLower = target.email.trim().toLowerCase();
+    if (isValidEmailFormat(targetEmailLower)) {
+      batch.delete(doc(db, 'staffInvites', targetEmailLower));
+    }
+    await batch.commit();
+
+    const cleanReason = clip(reason || '', 240);
+    await writeAudit(
+      admin,
+      'user',
+      'Tangguhkan Akun',
+      `${target.name} (${target.email}) · ${target.role} ditangguhkan / dinonaktifkan sementara.${cleanReason ? ` Alasan: ${cleanReason}` : ''}`,
+      target.uid
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${target.uid}`);
+  }
+}
+
+/**
+ * Permanently deletes a user profile document from Firestore along with role markers and pending invite.
+ * If linked to a CRM customer, unlinks `linkedUid` while keeping customer & order history intact.
+ */
+export async function deleteUserAccount(admin: UserProfile, target: UserProfile): Promise<void> {
+  if (admin.role !== 'admin') throw new Error('Hanya Admin yang dapat menghapus pengguna.');
+  if (target.uid === admin.uid) throw new Error('Anda tidak dapat menghapus akun Anda sendiri.');
+  if (target.email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL) {
+    throw new Error('Akun admin utama tidak dapat dihapus.');
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'users', target.uid));
+    batch.delete(doc(db, 'admins', target.uid));
+    batch.delete(doc(db, 'staffDirectory', target.uid));
+    const targetEmailLower = target.email.trim().toLowerCase();
+    if (isValidEmailFormat(targetEmailLower)) {
+      batch.delete(doc(db, 'staffInvites', targetEmailLower));
+    }
+    if (target.customerId) {
+      batch.update(doc(db, 'customers', target.customerId), {
+        linkedUid: null,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+
+    await writeAudit(
+      admin,
+      'user',
+      'Hapus Pengguna',
+      `Pengguna ${target.name} (${target.email}) · ${target.role} dihapus permanen dari aplikasi.`,
+      target.uid
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${target.uid}`);
   }
 }
 
@@ -2484,40 +3132,57 @@ export async function registerBuyerByStaff(
 export interface UpdateCashSarInput {
   mode: 'add' | 'subtract' | 'set';
   amountSar: number;
+  idrMode?: 'add' | 'subtract' | 'set';
+  amountIdr?: number;
   nextKurs?: number;
+  nextCostKurs?: number | null;
   note?: string;
 }
 
 export interface UpdateCashSarResult {
   previousSar: number;
   nextSar: number;
+  previousIdr: number;
+  nextIdr: number;
   kurs: number;
+  costKurs: number | null;
 }
 
 /**
- * Atomically updates available Cash SAR stock balance (add/subtract/set)
- * and optionally updates the active SAR->IDR exchange rate (`defaultKurs`).
- * Changes propagate in real time to all role views subscribed to `settings/global`.
+ * Atomically updates available stock balance in SAR (kept bidirectionally converted with IDR at `defaultKurs`)
+ * and updates selling rate (`defaultKurs`) and cost rate (`costKurs`).
+ * Admin & Investor see Saldo Modal & Saldo Harga Jual; Buyer & PIC/Agen see Kurs Hari Ini only.
  */
 export async function updateCashSarAndRate(
   admin: UserProfile,
   input: UpdateCashSarInput
 ): Promise<UpdateCashSarResult> {
   if (admin.role !== 'admin') {
-    throw new Error('Hanya Admin yang dapat memperbarui saldo Cash SAR dan rate.');
+    throw new Error('Hanya Admin yang dapat memperbarui saldo dan kurs.');
   }
 
   const amountSar = Number(input.amountSar);
   if (!Number.isFinite(amountSar) || amountSar < 0 || amountSar > LIMITS.MAX_CASH_SAR) {
     throw new Error(`Nominal Cash SAR harus antara 0 dan ${LIMITS.MAX_CASH_SAR.toLocaleString('id-ID')} SAR.`);
   }
-  if ((input.mode === 'add' || input.mode === 'subtract') && amountSar === 0 && input.nextKurs === undefined) {
-    throw new Error('Masukkan nominal Cash SAR atau perbarui rate kurs.');
+  if (
+    (input.mode === 'add' || input.mode === 'subtract') &&
+    amountSar === 0 &&
+    input.nextKurs === undefined &&
+    input.nextCostKurs === undefined
+  ) {
+    throw new Error('Masukkan nominal saldo SAR / IDR atau perbarui kurs.');
   }
   if (input.nextKurs !== undefined) {
     const k = Number(input.nextKurs);
     if (!Number.isFinite(k) || k < LIMITS.MIN_KURS || k > LIMITS.MAX_KURS) {
-      throw new Error(`Rate / kurs harus antara ${LIMITS.MIN_KURS} dan ${LIMITS.MAX_KURS}.`);
+      throw new Error(`Kurs jual harus antara ${LIMITS.MIN_KURS} dan ${LIMITS.MAX_KURS}.`);
+    }
+  }
+  if (input.nextCostKurs !== undefined && input.nextCostKurs !== null) {
+    const ck = Number(input.nextCostKurs);
+    if (!Number.isFinite(ck) || ck < LIMITS.MIN_KURS || ck > LIMITS.MAX_KURS) {
+      throw new Error(`Kurs modal harus antara ${LIMITS.MIN_KURS} dan ${LIMITS.MAX_KURS}.`);
     }
   }
 
@@ -2526,7 +3191,12 @@ export async function updateCashSarAndRate(
     const res = await runTransaction(db, async (trx) => {
       const snap = await trx.get(settingsRef);
       const current = snap.exists() ? (snap.data() as GlobalSettings) : null;
-      const previousSar = Math.max(0, Number(current?.cashSarBalance ?? 0));
+      const previousKurs = Number(current?.defaultKurs ?? 4865);
+      const rawPrevSar = Math.max(0, Number(current?.cashSarBalance ?? 0));
+      const rawPrevIdr = Math.max(0, Number(current?.cashIdrBalance ?? 0));
+      const previousSar =
+        rawPrevSar > 0 ? rawPrevSar : previousKurs > 0 && rawPrevIdr > 0 ? rawPrevIdr / previousKurs : 0;
+      const previousIdr = Math.round(previousSar * previousKurs);
 
       let nextSar = previousSar;
       if (input.mode === 'add') {
@@ -2535,7 +3205,7 @@ export async function updateCashSarAndRate(
         nextSar = Number((previousSar - amountSar).toFixed(2));
         if (nextSar < 0) {
           throw new Error(
-            `Saldo Cash SAR tidak mencukupi (Tersedia: ${previousSar.toLocaleString('id-ID')} SAR, Pengurangan: ${amountSar.toLocaleString('id-ID')} SAR).`
+            `Saldo tersedia tidak mencukupi (Tersedia: ${previousSar.toLocaleString('id-ID')} SAR, Pengurangan: ${amountSar.toLocaleString('id-ID')} SAR).`
           );
         }
       } else {
@@ -2543,20 +3213,35 @@ export async function updateCashSarAndRate(
       }
 
       if (nextSar > LIMITS.MAX_CASH_SAR) {
-        throw new Error(`Total saldo Cash SAR melebihi batas maksimum ${LIMITS.MAX_CASH_SAR.toLocaleString('id-ID')} SAR.`);
+        throw new Error(`Total saldo melebihi batas maksimum ${LIMITS.MAX_CASH_SAR.toLocaleString('id-ID')} SAR.`);
       }
 
       const resolvedKurs =
-        input.nextKurs !== undefined ? Number(input.nextKurs) : Number(current?.defaultKurs ?? 4865);
+        input.nextKurs !== undefined ? Number(input.nextKurs) : previousKurs;
+      const resolvedCostKurs =
+        input.nextCostKurs !== undefined
+          ? input.nextCostKurs === null
+            ? null
+            : Number(input.nextCostKurs)
+          : typeof current?.costKurs === 'number'
+            ? current.costKurs
+            : null;
+
+      // Always keep cashIdrBalance converted from available cashSarBalance
+      const nextIdr = Math.round(nextSar * resolvedKurs);
+      if (nextIdr > LIMITS.MAX_CASH_IDR) {
+        throw new Error(`Nilai konversi IDR melebihi batas maksimum Rp ${LIMITS.MAX_CASH_IDR.toLocaleString('id-ID')}.`);
+      }
 
       const payload: Record<string, unknown> = {
         commissionEnabled: Boolean(current?.commissionEnabled ?? false),
         commissionRate: Number(current?.commissionRate ?? 1),
         defaultKurs: resolvedKurs,
-        costKurs: typeof current?.costKurs === 'number' ? current.costKurs : null,
+        costKurs: resolvedCostKurs,
         businessName: current?.businessName || 'Hamra Exchange',
         supportPhone: current?.supportPhone || '',
         cashSarBalance: nextSar,
+        cashIdrBalance: nextIdr,
         cashSarUpdatedAt: serverTimestamp(),
         cashSarUpdatedBy: admin.uid,
         updatedBy: admin.uid,
@@ -2564,7 +3249,14 @@ export async function updateCashSarAndRate(
       };
 
       trx.set(settingsRef, payload);
-      return { previousSar, nextSar, kurs: resolvedKurs };
+      return {
+        previousSar,
+        nextSar,
+        previousIdr,
+        nextIdr,
+        kurs: resolvedKurs,
+        costKurs: resolvedCostKurs,
+      };
     });
 
     const modeLabel = input.mode === 'add' ? 'Tambah' : input.mode === 'subtract' ? 'Kurangi' : 'Atur Langsung';
@@ -2572,8 +3264,8 @@ export async function updateCashSarAndRate(
     await writeAudit(
       admin,
       'settings',
-      'Update Cash SAR & Rate',
-      `${modeLabel}: ${res.previousSar.toLocaleString('id-ID')} → ${res.nextSar.toLocaleString('id-ID')} SAR · Rate: Rp ${res.kurs.toLocaleString('id-ID')}/SAR${noteText ? ` · Catatan: ${noteText}` : ''}`,
+      'Update Saldo & Kurs',
+      `${modeLabel}: SAR ${res.previousSar.toLocaleString('id-ID')} → ${res.nextSar.toLocaleString('id-ID')} · Kurs Jual: Rp ${res.kurs.toLocaleString('id-ID')}/SAR${res.costKurs ? ` · Kurs Modal: Rp ${res.costKurs.toLocaleString('id-ID')}/SAR` : ''}${noteText ? ` · Catatan: ${noteText}` : ''}`,
       'global'
     );
 

@@ -1,9 +1,15 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  ArrowLeftRight,
+  Ban,
   BarChart3,
   Building2,
   ClipboardList,
+  Copy,
+  Eye,
+  EyeOff,
   FileDown,
+  KeyRound,
   Link2,
   Loader2,
   LogOut,
@@ -47,11 +53,14 @@ import { buildLoginInviteMessage, fmtDT, fmtIDR, fmtSAR, supportWaLink, waLink }
 import {
   addOrInviteStaffMember,
   assignOrderSender,
+  createAccountByAdminWithPassword,
   createAndLinkCustomerToUser,
   createManualCustomer,
   deleteBankAccount,
   deleteStaffInvite,
+  deleteUserAccount,
   linkUserToCustomer,
+  rejectUserRegistration,
   reviewDepositRequest,
   saveBankAccount,
   saveGlobalSettings,
@@ -86,6 +95,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { GuidePdfButton } from './GuidePdfButton';
 import { OrderChatModal } from './OrderChatModal';
 import { AdminLiveFleetPanel, LiveLocationModal } from './LiveLocationModal';
+import { AssignPaymentBanksModal } from './AssignPaymentBanksModal';
 
 type AdminTab =
   | 'dashboard'
@@ -144,6 +154,7 @@ export function AdminDashboard({
   const [viewProofTx, setViewProofTx] = useState<TransactionRecord | null>(null);
   const [chatOrder, setChatOrder] = useState<OrderRecord | null>(null);
   const [mapOrder, setMapOrder] = useState<OrderRecord | null>(null);
+  const [assignBanksOrder, setAssignBanksOrder] = useState<OrderRecord | null>(null);
   const [busyTxId, setBusyTxId] = useState<string | null>(null);
   const [rejectTx, setRejectTx] = useState<TransactionRecord | null>(null);
   const [rejectReason, setRejectReason] = useState('');
@@ -209,9 +220,18 @@ export function AdminDashboard({
   const [staffNameInput, setStaffNameInput] = useState('');
   const [staffEmailInput, setStaffEmailInput] = useState('');
   const [staffPhoneInput, setStaffPhoneInput] = useState('');
+  const [staffPasswordInput, setStaffPasswordInput] = useState('');
+  const [staffShowPassword, setStaffShowPassword] = useState(false);
   const [staffInvCapital, setStaffInvCapital] = useState('');
   const [staffInvShare, setStaffInvShare] = useState('');
   const [savingStaff, setSavingStaff] = useState(false);
+  const [createdCreds, setCreatedCreds] = useState<{
+    name: string;
+    email: string;
+    password: string;
+    roleLabel: string;
+    phone: string;
+  } | null>(null);
 
   // Global settings form
   const [bizName, setBizName] = useState(settings?.businessName || 'Hamra Exchange');
@@ -223,11 +243,23 @@ export function AdminDashboard({
   const [savingSettings, setSavingSettings] = useState(false);
   const [seeding, setSeeding] = useState(false);
 
-  // Cash SAR stock & rate modal
+  // User rejection / deletion confirmation modals (avoid flaky window.confirm in iOS/iframe)
+  const [rejectingUser, setRejectingUser] = useState<UserProfile | null>(null);
+  const [rejectUserReason, setRejectUserReason] = useState('');
+  const [rejectingUserBusy, setRejectingUserBusy] = useState(false);
+  const [deletingUser, setDeletingUser] = useState<UserProfile | null>(null);
+  const [deletingUserBusy, setDeletingUserBusy] = useState(false);
+  const [deletingInvite, setDeletingInvite] = useState<StaffInviteRecord | null>(null);
+  const [deletingInviteBusy, setDeletingInviteBusy] = useState(false);
+
+  // Bidirectional SAR <-> IDR balance & dual-rate (Modal & Jual) modal
   const [showCashSarModal, setShowCashSarModal] = useState(false);
   const [sarMode, setSarMode] = useState<'add' | 'subtract' | 'set'>('add');
   const [sarAmount, setSarAmount] = useState('');
+  const [idrAmount, setIdrAmount] = useState('');
+  const [lastEditedCurrency, setLastEditedCurrency] = useState<'SAR' | 'IDR'>('SAR');
   const [sarNextKurs, setSarNextKurs] = useState(String(settings?.defaultKurs ?? 4865));
+  const [sarNextCostKurs, setSarNextCostKurs] = useState(settings?.costKurs ? String(settings.costKurs) : '');
   const [sarNote, setSarNote] = useState('');
   const [savingCashSar, setSavingCashSar] = useState(false);
 
@@ -242,7 +274,9 @@ export function AdminDashboard({
   }, [settings]);
 
   const pendingOrdersCount = orders.filter((o) => o.status === 'pending').length;
-  const pendingDeposits = transactions.filter((t) => t.type === 'deposit' && t.status === 'pending');
+  const pendingDeposits = transactions.filter(
+    (t) => (t.type === 'deposit' || t.type === 'order_payment') && t.status === 'pending'
+  );
 
   const pendingStaffInvites = useMemo(() => {
     const activeEmails = new Set(
@@ -252,6 +286,10 @@ export function AdminDashboard({
     );
     return staffInvites.filter((inv) => inv.active && !activeEmails.has(inv.email.toLowerCase()));
   }, [staffInvites, usersList]);
+
+  const pendingBuyerRegistrations = useMemo(() => {
+    return usersList.filter((u) => u.role === 'pembeli' && u.active && !u.customerId);
+  }, [usersList]);
 
   const teamMembers = useMemo(() => {
     return usersList.filter((u) => u.role === 'sales' || u.role === 'pengirim');
@@ -362,7 +400,7 @@ export function AdminDashboard({
     try {
       const res = await transitionOrderStatus(user, order.id, next);
       if (res.refundedIdr > 0) {
-        notify(`Order dibatalkan & saldo dikembalikan otomatis ${fmtIDR(res.refundedIdr)}.`, 'success');
+        notify(`Order dibatalkan & dana terverifikasi ${fmtIDR(res.refundedIdr)} dikembalikan otomatis ke saldo pembeli.`, 'success');
       } else {
         notify(`Status order ${order.id} diubah.`, 'success');
       }
@@ -397,8 +435,21 @@ export function AdminDashboard({
   const handleApproveDeposit = async (tx: TransactionRecord) => {
     setBusyTxId(tx.id);
     try {
-      await reviewDepositRequest(user, tx.id, 'approved');
-      notify(`Deposit ${fmtIDR(tx.amount)} untuk ${tx.userName} disetujui.`, 'success');
+      const res = await reviewDepositRequest(user, tx.id, 'approved');
+      if (res.type === 'order_payment' && res.orderId) {
+        const extraMsg =
+          res.excessIdr > 0
+            ? ` Kelebihan ${fmtIDR(res.excessIdr)} otomatis dikreditkan ke saldo pembeli.`
+            : '';
+        notify(
+          res.isFullyPaid
+            ? `Pembayaran order ${res.orderId} lunas (${fmtIDR(res.verifiedPaidIdr)}) — status: Pembayaran Terverifikasi!${extraMsg}`
+            : `Pembayaran order ${res.orderId} sebesar ${fmtIDR(tx.amount)} disetujui (terverifikasi: ${fmtIDR(res.verifiedPaidIdr)}).${extraMsg}`,
+          'success'
+        );
+      } else {
+        notify(`Deposit ${fmtIDR(tx.amount)} untuk ${tx.userName} disetujui.`, 'success');
+      }
     } catch (err) {
       notify(extractFriendlyError(err), 'error');
     } finally {
@@ -411,7 +462,10 @@ export function AdminDashboard({
     setBusyTxId(rejectTx.id);
     try {
       await reviewDepositRequest(user, rejectTx.id, 'rejected', rejectReason);
-      notify('Deposit ditolak.', 'info');
+      notify(
+        rejectTx.type === 'order_payment' ? 'Bukti pembayaran pesanan ditolak.' : 'Deposit ditolak.',
+        'info'
+      );
       setRejectTx(null);
       setRejectReason('');
     } catch (err) {
@@ -453,7 +507,17 @@ export function AdminDashboard({
     [mdSelectedBankObjs, mdAmounts]
   );
   const mdCustomerOrders = useMemo(
-    () => (mdCustId ? orders.filter((o) => o.customerId === mdCustId && o.status !== 'cancelled') : []),
+    () =>
+      mdCustId
+        ? orders.filter(
+            (o) =>
+              o.customerId === mdCustId &&
+              o.status !== 'cancelled' &&
+              o.paymentStatus !== 'verified' &&
+              o.paymentStatus !== 'paid_balance' &&
+              o.paymentStatus !== 'refunded'
+          )
+        : [],
     [orders, mdCustId]
   );
 
@@ -572,6 +636,18 @@ export function AdminDashboard({
     }
   };
 
+  const generateInitialPassword = () => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+    let pwd = '';
+    const arr = new Uint32Array(10);
+    window.crypto.getRandomValues(arr);
+    for (let i = 0; i < arr.length; i++) {
+      pwd += chars[arr[i] % chars.length];
+    }
+    setStaffPasswordInput(pwd);
+    setStaffShowPassword(true);
+  };
+
   const openAddStaffModal = (
     defaultRole: 'admin' | 'sales' | 'pengirim' | 'pembeli' | 'investor' = 'sales'
   ) => {
@@ -579,8 +655,11 @@ export function AdminDashboard({
     setStaffNameInput('');
     setStaffEmailInput('');
     setStaffPhoneInput('');
+    setStaffPasswordInput('');
+    setStaffShowPassword(false);
     setStaffInvCapital('');
     setStaffInvShare('');
+    setCreatedCreds(null);
     setShowAddStaff(true);
   };
 
@@ -589,6 +668,44 @@ export function AdminDashboard({
     if (savingStaff) return;
     setSavingStaff(true);
     try {
+      const trimmedPwd = staffPasswordInput.trim();
+      const matchedExisting = usersList.some(
+        (u) => u.email.trim().toLowerCase() === staffEmailInput.trim().toLowerCase()
+      );
+      if (trimmedPwd && !matchedExisting) {
+        const res = await createAccountByAdminWithPassword(
+          user,
+          {
+            name: staffNameInput,
+            email: staffEmailInput,
+            password: trimmedPwd,
+            phone: staffPhoneInput,
+            role: staffRoleInput,
+            investorCapitalIdr: staffRoleInput === 'investor' ? Number(staffInvCapital || 0) : null,
+            investorSharePercent: staffRoleInput === 'investor' ? Number(staffInvShare || 0) : null,
+          },
+          usersList
+        );
+        setCreatedCreds({
+          name: res.name,
+          email: res.email,
+          password: res.password,
+          roleLabel: ROLE_LABEL[res.role],
+          phone: res.phone,
+        });
+        notify(
+          `Akun ${ROLE_LABEL[res.role]} (${res.email}) berhasil dibuat dengan Email & Password!`,
+          'success'
+        );
+        setStaffNameInput('');
+        setStaffEmailInput('');
+        setStaffPhoneInput('');
+        setStaffPasswordInput('');
+        setStaffInvCapital('');
+        setStaffInvShare('');
+        return;
+      }
+
       const outcome = await addOrInviteStaffMember(
         user,
         {
@@ -605,12 +722,12 @@ export function AdminDashboard({
         notify(`${staffNameInput.trim()} langsung diaktifkan sebagai ${ROLE_LABEL[staffRoleInput]}.`, 'success');
       } else if (outcome === 'invited_with_customer') {
         notify(
-          `Pembeli ${staffNameInput.trim()} terdaftar & profil saldo/transaksi dibuat otomatis. Saat login pertama dengan Google, langsung aktif!`,
+          `Pembeli ${staffNameInput.trim()} terdaftar & profil saldo/transaksi dibuat otomatis.`,
           'success'
         );
       } else {
         notify(
-          `${staffNameInput.trim()} didaftarkan. Peran ${ROLE_LABEL[staffRoleInput]} otomatis aktif saat masuk dengan Google (${staffEmailInput.trim().toLowerCase()}).`,
+          `${staffNameInput.trim()} didaftarkan sebagai ${ROLE_LABEL[staffRoleInput]} (${staffEmailInput.trim().toLowerCase()}).`,
           'success'
         );
       }
@@ -618,6 +735,7 @@ export function AdminDashboard({
       setStaffNameInput('');
       setStaffEmailInput('');
       setStaffPhoneInput('');
+      setStaffPasswordInput('');
       setStaffInvCapital('');
       setStaffInvShare('');
     } catch (err) {
@@ -627,13 +745,53 @@ export function AdminDashboard({
     }
   };
 
-  const handleDeleteInvite = async (invite: StaffInviteRecord) => {
-    if (!window.confirm(`Hapus pendaftaran ${invite.name} (${invite.email})?`)) return;
+  const handleDeleteInvite = (invite: StaffInviteRecord) => {
+    setDeletingInvite(invite);
+  };
+
+  const confirmDeleteInvite = async () => {
+    if (!deletingInvite || deletingInviteBusy) return;
+    setDeletingInviteBusy(true);
     try {
-      await deleteStaffInvite(user, invite);
-      notify('Pendaftaran email dihapus.', 'info');
+      await deleteStaffInvite(user, deletingInvite);
+      notify(`Undangan pendaftaran ${deletingInvite.name} dibatalkan / dihapus.`, 'info');
+      setDeletingInvite(null);
     } catch (err) {
       notify(extractFriendlyError(err), 'error');
+    } finally {
+      setDeletingInviteBusy(false);
+    }
+  };
+
+  const confirmRejectUser = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!rejectingUser || rejectingUserBusy) return;
+    setRejectingUserBusy(true);
+    try {
+      await rejectUserRegistration(user, rejectingUser, rejectUserReason);
+      notify(`Akun ${rejectingUser.name} berhasil ditangguhkan / dinonaktifkan sementara.`, 'info');
+      setRejectingUser(null);
+      setRejectUserReason('');
+      setEditingUser(null);
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setRejectingUserBusy(false);
+    }
+  };
+
+  const confirmDeleteUser = async () => {
+    if (!deletingUser || deletingUserBusy) return;
+    setDeletingUserBusy(true);
+    try {
+      await deleteUserAccount(user, deletingUser);
+      notify(`Pengguna ${deletingUser.name} (${deletingUser.email}) berhasil dihapus.`, 'success');
+      setDeletingUser(null);
+      setEditingUser(null);
+    } catch (err) {
+      notify(extractFriendlyError(err), 'error');
+    } finally {
+      setDeletingUserBusy(false);
     }
   };
 
@@ -748,36 +906,88 @@ export function AdminDashboard({
   const openCashSarModal = () => {
     setSarMode('add');
     setSarAmount('');
+    setIdrAmount('');
+    setLastEditedCurrency('SAR');
     setSarNextKurs(String(settings?.defaultKurs ?? 4865));
+    setSarNextCostKurs(settings?.costKurs ? String(settings.costKurs) : '');
     setSarNote('');
     setShowCashSarModal(true);
   };
 
-  const currentCashSar = Math.max(0, Number(settings?.cashSarBalance ?? 0));
-  const parsedSarAmount = Number(sarAmount) || 0;
-  const previewNextSar =
-    sarMode === 'add'
-      ? currentCashSar + Math.max(0, parsedSarAmount)
+  const storedKurs = Number(settings?.defaultKurs ?? 4865);
+  const rawCashSar = Math.max(0, Number(settings?.cashSarBalance ?? 0));
+  const rawCashIdr = Math.max(0, Number(settings?.cashIdrBalance ?? 0));
+  const currentCashSar =
+    rawCashSar > 0 ? rawCashSar : storedKurs > 0 && rawCashIdr > 0 ? rawCashIdr / storedKurs : 0;
+
+  const previewKurs = Number(sarNextKurs) > 0 ? Number(sarNextKurs) : storedKurs;
+  const previewCostKurs = Number(sarNextCostKurs) > 0 ? Number(sarNextCostKurs) : 0;
+  const hasSarInput = sarAmount.trim() !== '';
+  const parsedSarAmount = hasSarInput ? Math.max(0, Number(sarAmount) || 0) : 0;
+
+  const handleSarInputChange = (val: string) => {
+    setLastEditedCurrency('SAR');
+    setSarAmount(val);
+    const num = Number(val);
+    if (val.trim() === '' || !Number.isFinite(num) || num < 0) {
+      setIdrAmount('');
+      return;
+    }
+    setIdrAmount(String(Math.round(num * previewKurs)));
+  };
+
+  const handleIdrInputChange = (val: string) => {
+    setLastEditedCurrency('IDR');
+    setIdrAmount(val);
+    const num = Number(val);
+    if (val.trim() === '' || !Number.isFinite(num) || num < 0 || previewKurs <= 0) {
+      setSarAmount('');
+      return;
+    }
+    setSarAmount(String(Number((num / previewKurs).toFixed(2))));
+  };
+
+  const handleSellKursChange = (val: string) => {
+    setSarNextKurs(val);
+    const nextK = Number(val);
+    if (!Number.isFinite(nextK) || nextK <= 0) return;
+    if (lastEditedCurrency === 'SAR' && sarAmount.trim() !== '') {
+      const s = Number(sarAmount);
+      if (Number.isFinite(s) && s >= 0) setIdrAmount(String(Math.round(s * nextK)));
+    } else if (lastEditedCurrency === 'IDR' && idrAmount.trim() !== '') {
+      const i = Number(idrAmount);
+      if (Number.isFinite(i) && i >= 0) setSarAmount(String(Number((i / nextK).toFixed(2))));
+    }
+  };
+
+  const previewNextSar = !hasSarInput
+    ? currentCashSar
+    : sarMode === 'add'
+      ? Number((currentCashSar + parsedSarAmount).toFixed(2))
       : sarMode === 'subtract'
-        ? currentCashSar - Math.max(0, parsedSarAmount)
-        : Math.max(0, parsedSarAmount);
-  const previewKurs = Number(sarNextKurs) || Number(settings?.defaultKurs ?? 4865);
+        ? Number((currentCashSar - parsedSarAmount).toFixed(2))
+        : Number(parsedSarAmount.toFixed(2));
+  const previewSaldoModalIdr = previewCostKurs > 0 ? Math.round(Math.max(0, previewNextSar) * previewCostKurs) : 0;
+  const previewSaldoJualIdr = Math.round(Math.max(0, previewNextSar) * previewKurs);
 
   const handleSaveCashSar = async (e: FormEvent) => {
     e.preventDefault();
     if (savingCashSar) return;
     setSavingCashSar(true);
     try {
-      const amountVal = sarAmount.trim() === '' ? 0 : Number(sarAmount);
+      const effectiveSarMode = hasSarInput ? sarMode : 'add';
+      const effectiveSarAmount = hasSarInput ? Number(sarAmount) : 0;
       const kursVal = sarNextKurs.trim() === '' ? undefined : Number(sarNextKurs);
+      const costKursVal = sarNextCostKurs.trim() === '' ? null : Number(sarNextCostKurs);
       const res = await updateCashSarAndRate(user, {
-        mode: sarMode,
-        amountSar: amountVal,
+        mode: effectiveSarMode,
+        amountSar: effectiveSarAmount,
         nextKurs: kursVal,
+        nextCostKurs: costKursVal,
         note: sarNote.trim() || undefined,
       });
       notify(
-        `Saldo Cash SAR diperbarui menjadi ${fmtSAR(res.nextSar)} · Rate aktif ${fmtIDR(res.kurs)}/SAR.`,
+        `Saldo diperbarui: Harga Jual ${fmtIDR(res.nextIdr)} (${fmtSAR(res.nextSar)})${res.costKurs ? ` · Modal ${fmtIDR(Math.round(res.nextSar * res.costKurs))}` : ''}.`,
         'success'
       );
       setShowCashSarModal(false);
@@ -1087,7 +1297,7 @@ export function AdminDashboard({
               {pendingDeposits.length > 0 && (
                 <section className="bg-amber-50/70 border border-amber-200 rounded-2xl p-5 space-y-3">
                   <h2 className="text-sm font-semibold text-amber-900">
-                    Deposit Menunggu Verifikasi ({pendingDeposits.length})
+                    Pembayaran &amp; Deposit Menunggu Verifikasi ({pendingDeposits.length})
                   </h2>
                   <TxTable
                     transactions={pendingDeposits}
@@ -1166,8 +1376,10 @@ export function AdminDashboard({
                         staffList={staffList}
                         businessName={businessLabel}
                         supportPhone={settings?.supportPhone}
+                        cashSarBalance={settings?.cashSarBalance ?? 0}
                         onChangeStatus={handleStatusChange}
                         onAssignSender={handleAssignSender}
+                        onAssignPaymentBanks={(ord) => setAssignBanksOrder(ord)}
                         onUpdateTermDeposit={handleUpdateTermDeposit}
                         onViewProof={(ord) => setViewProofOrder(ord)}
                         onOpenChat={(ord) => setChatOrder(ord)}
@@ -1767,6 +1979,16 @@ export function AdminDashboard({
                                     <Pencil className="w-3 h-3" />
                                     Ubah
                                   </button>
+                                  {m.uid !== user.uid && m.email.toLowerCase() !== BOOTSTRAP_ADMIN_EMAIL && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setDeletingUser(m)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-md hover:bg-rose-100"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      Hapus
+                                    </button>
+                                  )}
                                 </div>
                               </td>
                             </tr>
@@ -1786,14 +2008,14 @@ export function AdminDashboard({
                       Menunggu Login Pertama ({pendingStaffInvites.length})
                     </h3>
                     <p className="text-xs text-amber-800/80 mt-0.5">
-                      Email di bawah ini sudah terdaftar. Begitu mereka masuk dengan Google, akunnya otomatis aktif sesuai peran.
+                      Email di bawah ini sudah diundang. Saat mereka masuk dengan Email &amp; Password atau Google, akunnya otomatis aktif sesuai peran.
                     </p>
                   </div>
                   <div className="overflow-x-auto bg-white border border-amber-200 rounded-xl">
                     <table className="w-full text-left border-collapse text-xs min-w-[600px]">
                       <thead>
                         <tr className="bg-amber-50/60 border-b border-amber-200 text-amber-900 font-semibold">
-                          <th className="py-2.5 px-4">Nama &amp; Email Google</th>
+                          <th className="py-2.5 px-4">Nama &amp; Email</th>
                           <th className="py-2.5 px-4">Peran</th>
                           <th className="py-2.5 px-4">WhatsApp</th>
                           <th className="py-2.5 px-4 text-right">Aksi</th>
@@ -1830,7 +2052,7 @@ export function AdminDashboard({
                                     className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-md hover:bg-rose-100"
                                   >
                                     <Trash2 className="w-3 h-3" />
-                                    Hapus
+                                    Hapus Undangan
                                   </button>
                                 </div>
                               </td>
@@ -1959,6 +2181,73 @@ export function AdminDashboard({
                 </div>
               </div>
 
+              {/* Pending Self-Registered Buyers awaiting verification / rejection */}
+              {pendingBuyerRegistrations.length > 0 && (userRoleTab === 'all' || userRoleTab === 'pembeli') && (
+                <section className="bg-blue-50/70 border border-blue-200 rounded-2xl p-4 sm:p-5 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-blue-950">
+                      Pendaftaran Pembeli Menunggu Verifikasi ({pendingBuyerRegistrations.length})
+                    </h3>
+                    <p className="text-xs text-blue-900/80 mt-0.5">
+                      Pembeli di bawah ini mendaftar mandiri dan belum ditautkan ke profil pelanggan. Anda dapat menerima &amp; menautkan, menangguhkan sementara, atau menghapusnya.
+                    </p>
+                  </div>
+                  <div className="overflow-x-auto bg-white border border-blue-200 rounded-xl">
+                    <table className="w-full text-left border-collapse text-xs min-w-[620px]">
+                      <thead>
+                        <tr className="bg-blue-50/60 border-b border-blue-200 text-blue-900 font-semibold">
+                          <th className="py-2.5 px-4">Nama &amp; Email</th>
+                          <th className="py-2.5 px-4">WhatsApp</th>
+                          <th className="py-2.5 px-4 text-right">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {pendingBuyerRegistrations.map((u) => (
+                          <tr key={u.uid}>
+                            <td className="py-2.5 px-4">
+                              <div className="font-semibold text-slate-900">{u.name}</div>
+                              <div className="text-[11px] text-slate-500">{u.email}</div>
+                            </td>
+                            <td className="py-2.5 px-4 font-mono tabular-nums text-slate-600">{u.phone || '—'}</td>
+                            <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openLinkModal(u)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100"
+                                >
+                                  <Link2 className="w-3.5 h-3.5" />
+                                  Terima &amp; Tautkan
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRejectUserReason('');
+                                    setRejectingUser(u);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-md hover:bg-amber-100"
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                  Tangguhkan
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeletingUser(u)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-md hover:bg-rose-100"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  Hapus
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+
               {/* Pending Email Invitations visible right inside Users tab */}
               {(() => {
                 const q = userSearch.trim().toLowerCase();
@@ -1979,14 +2268,14 @@ export function AdminDashboard({
                         Menunggu Login Pertama ({visibleInvites.length})
                       </h3>
                       <p className="text-xs text-amber-800/80 mt-0.5">
-                        Email di bawah ini sudah diizinkan masuk dan akan otomatis aktif sesuai peran saat login Google pertama kali.
+                        Email di bawah ini sudah diizinkan masuk dan akan otomatis aktif sesuai peran saat login Email &amp; Password atau Google pertama kali.
                       </p>
                     </div>
                     <div className="overflow-x-auto bg-white border border-amber-200 rounded-xl">
                       <table className="w-full text-left border-collapse text-xs min-w-[600px]">
                         <thead>
                           <tr className="bg-amber-50/60 border-b border-amber-200 text-amber-900 font-semibold">
-                            <th className="py-2.5 px-4">Nama &amp; Email Google</th>
+                            <th className="py-2.5 px-4">Nama &amp; Email</th>
                             <th className="py-2.5 px-4">Peran</th>
                             <th className="py-2.5 px-4">WhatsApp</th>
                             <th className="py-2.5 px-4 text-right">Aksi</th>
@@ -2023,7 +2312,7 @@ export function AdminDashboard({
                                       className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-md hover:bg-rose-100"
                                     >
                                       <Trash2 className="w-3 h-3" />
-                                      Hapus
+                                      Hapus Undangan
                                     </button>
                                   </div>
                                 </td>
@@ -2038,10 +2327,10 @@ export function AdminDashboard({
               })()}
 
               <div className="overflow-x-auto bg-white border border-slate-200 rounded-2xl">
-                <table className="w-full text-left border-collapse text-xs min-w-[780px]">
+                <table className="w-full text-left border-collapse text-xs min-w-[820px]">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
-                      <th className="py-3 px-4">Akun Google</th>
+                      <th className="py-3 px-4">Akun Pengguna</th>
                       <th className="py-3 px-4">Peran</th>
                       <th className="py-3 px-4">WhatsApp</th>
                       <th className="py-3 px-4">Profil Pembeli Tertaut</th>
@@ -2052,6 +2341,8 @@ export function AdminDashboard({
                   <tbody className="divide-y divide-slate-100">
                     {filteredUsers.map((u) => {
                       const linkedCust = u.customerId ? customers.find((c) => c.id === u.customerId) : null;
+                      const canManageUser =
+                        u.uid !== user.uid && u.email.trim().toLowerCase() !== BOOTSTRAP_ADMIN_EMAIL;
                       return (
                         <tr key={u.uid} className="hover:bg-slate-50">
                           <td className="py-3 px-4">
@@ -2065,7 +2356,7 @@ export function AdminDashboard({
                           </td>
                           <td className="py-3 px-4">
                             <span className={u.active ? 'text-emerald-700 font-medium' : 'text-rose-700 font-medium'}>
-                              {u.active ? 'Aktif' : 'Nonaktif'}
+                              {u.active ? 'Aktif' : 'Ditangguhkan'}
                             </span>
                           </td>
                           <td className="py-3 px-4 text-right whitespace-nowrap">
@@ -2077,7 +2368,7 @@ export function AdminDashboard({
                                   className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100"
                                 >
                                   <Link2 className="w-3.5 h-3.5" />
-                                  {linkedCust ? 'Ganti Tautan' : 'Tautkan Pembeli'}
+                                  {linkedCust ? 'Ganti Tautan' : 'Tautkan'}
                                 </button>
                               )}
                               <button
@@ -2088,6 +2379,29 @@ export function AdminDashboard({
                                 <Pencil className="w-3.5 h-3.5" />
                                 Atur Akses
                               </button>
+                              {canManageUser && u.active && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRejectUserReason('');
+                                    setRejectingUser(u);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-md hover:bg-amber-100"
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                  Tangguhkan
+                                </button>
+                              )}
+                              {canManageUser && (
+                                <button
+                                  type="button"
+                                  onClick={() => setDeletingUser(u)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-md hover:bg-rose-100"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  Hapus
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -2654,21 +2968,50 @@ export function AdminDashboard({
               />
               Akun Aktif
             </label>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setEditingUser(null)}
-                className="px-4 py-2 text-sm border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50"
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                disabled={savingUser}
-                className="px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
-              >
-                {savingUser ? 'Menyimpan...' : 'Simpan Perubahan'}
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <div className="flex items-center gap-1.5">
+                {editingUser.uid !== user.uid && editingUser.email.trim().toLowerCase() !== BOOTSTRAP_ADMIN_EMAIL && (
+                  <>
+                    {editingUser.active && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRejectUserReason('');
+                          setRejectingUser(editingUser);
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100"
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                        Tangguhkan
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setDeletingUser(editingUser)}
+                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg hover:bg-rose-100"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Hapus
+                    </button>
+                  </>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingUser(null)}
+                  className="px-4 py-2 text-sm border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingUser}
+                  className="px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {savingUser ? 'Menyimpan...' : 'Simpan Perubahan'}
+                </button>
+              </div>
             </div>
           </form>
         </Modal>
@@ -2791,11 +3134,111 @@ export function AdminDashboard({
 
       {showAddStaff && (
         <Modal
-          title="Daftarkan Akun Baru"
-          subtitle="Tambahkan Admin, PIC / Agen, Pengirim, atau Pembeli. Akun otomatis aktif sesuai peran saat masuk dengan Google."
-          onClose={() => setShowAddStaff(false)}
+          title={createdCreds ? 'Akun Berhasil Dibuat' : 'Buat Akun Baru'}
+          subtitle={
+            createdCreds
+              ? 'Bagikan informasi login di bawah kepada pengguna. Tautan verifikasi juga telah dikirim ke emailnya.'
+              : 'Buat akun Kurir (Pengirim), PIC / Agen, Investor, Admin, atau Pembeli langsung dengan Email & Password.'
+          }
+          onClose={() => {
+            setShowAddStaff(false);
+            setCreatedCreds(null);
+          }}
           maxWidthClass="max-w-md"
         >
+          {createdCreds ? (
+            <div className="space-y-4">
+              <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2 text-xs">
+                <div className="font-semibold text-emerald-900">
+                  {createdCreds.name} · {createdCreds.roleLabel}
+                </div>
+                <div className="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-lg border border-emerald-200">
+                  <span className="text-slate-500">Email</span>
+                  <span className="font-mono font-semibold text-slate-900 break-all">{createdCreds.email}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-lg border border-emerald-200">
+                  <span className="text-slate-500">Password Awal</span>
+                  <span className="font-mono font-bold text-slate-900">{createdCreds.password}</span>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const msg = buildLoginInviteMessage(
+                      createdCreds.name,
+                      createdCreds.email,
+                      createdCreds.roleLabel,
+                      window.location.origin,
+                      createdCreds.password
+                    );
+                    try {
+                      await navigator.clipboard.writeText(msg);
+                      notify('Info login & password awal disalin.', 'success');
+                    } catch {
+                      notify('Gagal menyalin pesan.', 'error');
+                    }
+                  }}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  Salin Info Login
+                </button>
+                <a
+                  href={
+                    (createdCreds.phone
+                      ? waLink(
+                          createdCreds.phone,
+                          buildLoginInviteMessage(
+                            createdCreds.name,
+                            createdCreds.email,
+                            createdCreds.roleLabel,
+                            window.location.origin,
+                            createdCreds.password
+                          )
+                        )
+                      : null) ||
+                    `https://wa.me/?text=${encodeURIComponent(
+                      buildLoginInviteMessage(
+                        createdCreds.name,
+                        createdCreds.email,
+                        createdCreds.roleLabel,
+                        window.location.origin,
+                        createdCreds.password
+                      )
+                    )}`
+                  }
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  Kirim via WhatsApp
+                </a>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setCreatedCreds(null)}
+                  className="px-4 py-2 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100"
+                >
+                  Buat Akun Lain
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddStaff(false);
+                    setCreatedCreds(null);
+                  }}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800"
+                >
+                  Selesai
+                </button>
+              </div>
+            </div>
+          ) : (
           <form onSubmit={handleSaveStaff} className="space-y-4">
             <div className="grid grid-cols-3 sm:grid-cols-5 gap-1 p-1 bg-slate-100 rounded-lg">
               {(['admin', 'sales', 'pengirim', 'investor', 'pembeli'] as const).map((r) => (
@@ -2844,7 +3287,7 @@ export function AdminDashboard({
             </label>
 
             <label className="block space-y-1">
-              <span className="block text-xs font-medium text-slate-600">Email Google (Gmail) *</span>
+              <span className="block text-xs font-medium text-slate-600">Alamat Email *</span>
               <input
                 type="email"
                 inputMode="email"
@@ -2860,10 +3303,53 @@ export function AdminDashboard({
                 <span className="block text-[11px] pt-0.5 text-slate-500">
                   {usersList.some((u) => u.email.trim().toLowerCase() === staffEmailInput.trim().toLowerCase())
                     ? 'Akun sudah terdaftar — peran akan langsung diperbarui sekarang.'
-                    : 'Akun belum login — otomatis aktif saat masuk pertama kali dengan Google.'}
+                    : 'Isi Password Awal di bawah untuk langsung membuat akun login.'}
                 </span>
               )}
             </label>
+
+            {!usersList.some(
+              (u) => u.email.trim().toLowerCase() === staffEmailInput.trim().toLowerCase()
+            ) && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="block text-xs font-medium text-slate-600">
+                    Password Awal (min. 6 karakter)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={generateInitialPassword}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:underline"
+                  >
+                    <KeyRound className="w-3 h-3" />
+                    Buat Acak
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    type={staffShowPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={staffPasswordInput}
+                    onChange={(e) => setStaffPasswordInput(e.target.value)}
+                    placeholder="Isi agar bisa langsung login Email & Password"
+                    minLength={staffPasswordInput ? 6 : undefined}
+                    maxLength={64}
+                    className="w-full h-10 pl-3 pr-10 rounded-lg border border-slate-300 text-base sm:text-sm font-mono focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setStaffShowPassword((v) => !v)}
+                    aria-label={staffShowPassword ? 'Sembunyikan password' : 'Lihat password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                  >
+                    {staffShowPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <span className="block text-[11px] text-slate-500">
+                  Admin tidak akan ter-logout saat membuat akun. Kosongkan jika hanya ingin mendaftarkan undangan email.
+                </span>
+              </div>
+            )}
 
             <label className="block space-y-1">
               <span className="block text-xs font-medium text-slate-600">
@@ -2936,111 +3422,283 @@ export function AdminDashboard({
               </button>
             </div>
           </form>
+          )}
+        </Modal>
+      )}
+
+      {rejectingUser && (
+        <Modal
+          title="Tangguhkan / Nonaktifkan Sementara"
+          subtitle={`${rejectingUser.name} (${rejectingUser.email})`}
+          onClose={() => {
+            setRejectingUser(null);
+            setRejectUserReason('');
+          }}
+          maxWidthClass="max-w-md"
+        >
+          <form onSubmit={confirmRejectUser} className="space-y-4">
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+              Akun ini akan dinonaktifkan sementara sehingga <strong>tidak bisa masuk</strong> ke aplikasi sampai Anda mengaktifkannya kembali lewat tombol <strong>Atur Akses</strong>. Riwayat transaksi tetap aman.
+            </div>
+            <label className="block space-y-1">
+              <span className="block text-xs font-medium text-slate-600">Alasan Penangguhan (opsional)</span>
+              <input
+                type="text"
+                value={rejectUserReason}
+                onChange={(e) => setRejectUserReason(e.target.value)}
+                maxLength={240}
+                placeholder="Contoh: Menunggu verifikasi data pembeli"
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-amber-600 focus:ring-2 focus:ring-amber-600/15"
+              />
+            </label>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setRejectingUser(null);
+                  setRejectUserReason('');
+                }}
+                className="px-4 py-2 text-sm border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={rejectingUserBusy}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-amber-600 rounded-lg hover:bg-amber-700 disabled:opacity-50"
+              >
+                {rejectingUserBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                Tangguhkan Akun
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {deletingUser && (
+        <Modal
+          title="Hapus Pengguna Permanen"
+          subtitle={`${deletingUser.name} (${deletingUser.email})`}
+          onClose={() => setDeletingUser(null)}
+          maxWidthClass="max-w-md"
+        >
+          <div className="space-y-4">
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 leading-relaxed space-y-1.5">
+              <p>
+                Profil pengguna <strong>{deletingUser.name}</strong> ({ROLE_LABEL[deletingUser.role]}) akan dihapus dari daftar pengguna aplikasi.
+              </p>
+              <p>
+                Data pelanggan dan riwayat transaksi/pesanan tetap tersimpan aman. Jika Anda hanya ingin menonaktifkan sementara agar akun tidak bisa masuk, gunakan tombol <strong>Tangguhkan</strong> saja.
+              </p>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeletingUser(null)}
+                className="px-4 py-2 text-sm border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deletingUserBusy}
+                onClick={confirmDeleteUser}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-rose-600 rounded-lg hover:bg-rose-700 disabled:opacity-50"
+              >
+                {deletingUserBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                Hapus Pengguna
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {deletingInvite && (
+        <Modal
+          title="Batalkan / Hapus Undangan Pendaftaran"
+          subtitle={`${deletingInvite.name} (${deletingInvite.email})`}
+          onClose={() => setDeletingInvite(null)}
+          maxWidthClass="max-w-md"
+        >
+          <div className="space-y-4">
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Undangan akses untuk <strong>{deletingInvite.name}</strong> ({ROLE_LABEL[deletingInvite.role]}) akan dihapus.
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeletingInvite(null)}
+                className="px-4 py-2 text-sm border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deletingInviteBusy}
+                onClick={confirmDeleteInvite}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-rose-600 rounded-lg hover:bg-rose-700 disabled:opacity-50"
+              >
+                {deletingInviteBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                Hapus Undangan
+              </button>
+            </div>
+          </div>
         </Modal>
       )}
 
       {showCashSarModal && (
         <Modal
-          title="Update Saldo Cash SAR & Rate"
-          subtitle="Perubahan langsung tampil real-time di halaman Admin, PIC / Agen, Pembeli, dan Pengirim."
+          title="Atur Saldo & Kurs (Modal / Harga Jual)"
+          subtitle="Input SAR otomatis mengkonversi ke IDR dan sebaliknya. Tampilan Admin & Investor hanya menampilkan Saldo Modal & Saldo Harga Jual."
           onClose={() => setShowCashSarModal(false)}
-          maxWidthClass="max-w-md"
+          maxWidthClass="max-w-xl"
         >
           <form onSubmit={handleSaveCashSar} className="space-y-4">
-            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3 text-xs">
-              <div>
-                <div className="text-slate-500">Saldo Cash SAR Saat Ini</div>
+            {/* Live Preview: ONLY Saldo Modal & Saldo Harga Jual */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+              <div className="p-2.5 rounded-lg bg-white border border-blue-200/80">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-blue-800">
+                  Preview Saldo Modal
+                </div>
                 <div className="font-mono font-bold text-base text-slate-900 tabular-nums mt-0.5">
-                  {fmtSAR(currentCashSar)}
+                  {previewNextSar < 0
+                    ? 'Saldo tidak cukup'
+                    : previewCostKurs > 0
+                      ? fmtIDR(previewSaldoModalIdr)
+                      : 'Kurs Modal belum diisi'}
+                </div>
+                <div className="text-[11px] text-slate-500 font-mono tabular-nums mt-0.5">
+                  {previewNextSar >= 0 ? `${fmtSAR(previewNextSar)}` : '—'}
+                  {previewCostKurs > 0 ? ` · ${fmtIDR(previewCostKurs)}/SAR` : ''}
                 </div>
               </div>
-              <div className="text-right">
-                <div className="text-slate-500">Rate Aktif Saat Ini</div>
+              <div className="p-2.5 rounded-lg bg-white border border-emerald-200/80">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-800">
+                  Preview Saldo Harga Jual
+                </div>
                 <div className="font-mono font-bold text-base text-emerald-700 tabular-nums mt-0.5">
-                  {fmtIDR(settings?.defaultKurs ?? 4865)}
+                  {previewNextSar < 0 ? 'Saldo tidak cukup' : fmtIDR(previewSaldoJualIdr)}
+                </div>
+                <div className="text-[11px] text-slate-500 font-mono tabular-nums mt-0.5">
+                  {previewNextSar >= 0 ? `${fmtSAR(previewNextSar)}` : '—'} · {fmtIDR(previewKurs)}/SAR
                 </div>
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-lg">
-              {(
-                [
-                  { id: 'add', label: 'Tambah (+)' },
-                  { id: 'subtract', label: 'Kurangi (−)' },
-                  { id: 'set', label: 'Atur Langsung' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setSarMode(opt.id)}
-                  className={`py-2 text-xs font-semibold rounded-md transition-colors ${
-                    sarMode === opt.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+            {/* Mode Switch */}
+            <div className="space-y-1.5">
+              <span className="block text-xs font-medium text-slate-600">Pilih Aksi Perubahan Stok</span>
+              <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+                {(
+                  [
+                    { id: 'add', label: 'Tambah (+)' },
+                    { id: 'subtract', label: 'Kurangi (−)' },
+                    { id: 'set', label: 'Atur Langsung' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setSarMode(opt.id)}
+                    className={`py-2 text-xs font-semibold rounded-md transition-colors ${
+                      sarMode === opt.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            <label className="block space-y-1">
-              <span className="block text-xs font-medium text-slate-600">
-                {sarMode === 'add'
-                  ? 'Jumlah Penambahan Cash SAR'
-                  : sarMode === 'subtract'
-                    ? 'Jumlah Pengurangan Cash SAR'
-                    : 'Total Saldo Cash SAR Baru'}
-              </span>
-              <input
-                type="number"
-                inputMode="decimal"
-                min="0"
-                max={LIMITS.MAX_CASH_SAR}
-                step="any"
-                value={sarAmount}
-                onChange={(e) => setSarAmount(e.target.value)}
-                placeholder="Contoh: 10000"
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
-              />
-            </label>
-
-            <label className="block space-y-1">
-              <span className="block text-xs font-medium text-slate-600">Rate / Kurs Update (IDR per 1 SAR) *</span>
-              <input
-                type="number"
-                inputMode="numeric"
-                min={LIMITS.MIN_KURS}
-                max={LIMITS.MAX_KURS}
-                step="1"
-                value={sarNextKurs}
-                onChange={(e) => setSarNextKurs(e.target.value)}
-                placeholder="Contoh: 4865"
-                required
-                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
-              />
-            </label>
-
-            <div
-              className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
-                previewNextSar < 0
-                  ? 'bg-rose-50 border-rose-200 text-rose-800'
-                  : 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
-              }`}
-            >
-              <div>
-                <div className="font-medium opacity-80">Pratinjau Saldo Akhir Cash SAR</div>
-                <div className="font-mono font-bold text-base tabular-nums mt-0.5">
-                  {previewNextSar < 0 ? 'Saldo tidak cukup' : fmtSAR(previewNextSar)}
-                </div>
+            {/* Bidirectional SAR <-> IDR Converter */}
+            <div className="p-3.5 rounded-xl border border-slate-200 space-y-3 bg-white">
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-800">
+                <span>
+                  {sarMode === 'add'
+                    ? 'Nominal Tambah (Konversi Otomatis SAR ⇄ IDR)'
+                    : sarMode === 'subtract'
+                      ? 'Nominal Kurang (Konversi Otomatis SAR ⇄ IDR)'
+                      : 'Set Total Stok Baru (Konversi Otomatis SAR ⇄ IDR)'}
+                </span>
+                <span className="text-[11px] font-normal text-slate-500">
+                  Saat ini: {fmtSAR(currentCashSar)}
+                </span>
               </div>
-              {previewNextSar >= 0 && previewKurs > 0 && (
-                <div className="text-right">
-                  <div className="opacity-80">Setara IDR</div>
-                  <div className="font-mono font-semibold tabular-nums mt-0.5">
-                    {fmtIDR(Math.round(previewNextSar * previewKurs))}
-                  </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] items-end gap-2.5">
+                <label className="block space-y-1">
+                  <span className="block text-[11px] font-medium text-slate-600">Nominal dalam SAR</span>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    max={LIMITS.MAX_CASH_SAR}
+                    step="any"
+                    value={sarAmount}
+                    onChange={(e) => handleSarInputChange(e.target.value)}
+                    placeholder="Contoh: 10000"
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+                  />
+                </label>
+
+                <div className="hidden sm:flex items-center justify-center h-10 px-1 text-slate-400">
+                  <ArrowLeftRight className="w-4 h-4" />
                 </div>
-              )}
+
+                <label className="block space-y-1">
+                  <span className="block text-[11px] font-medium text-slate-600">
+                    Nominal dalam IDR (setara kurs jual)
+                  </span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min="0"
+                    max={LIMITS.MAX_CASH_IDR}
+                    step="1"
+                    value={idrAmount}
+                    onChange={(e) => handleIdrInputChange(e.target.value)}
+                    placeholder="Contoh: 48650000"
+                    className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="block space-y-1">
+                <span className="block text-xs font-medium text-slate-600">
+                  Kurs Modal / Beli (IDR per 1 SAR)
+                </span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={LIMITS.MIN_KURS}
+                  max={LIMITS.MAX_KURS}
+                  step="1"
+                  value={sarNextCostKurs}
+                  onChange={(e) => setSarNextCostKurs(e.target.value)}
+                  placeholder="Contoh: 4800"
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="block text-xs font-medium text-slate-600">
+                  Kurs Harga Jual / Hari Ini (IDR per 1 SAR) *
+                </span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={LIMITS.MIN_KURS}
+                  max={LIMITS.MAX_KURS}
+                  step="1"
+                  value={sarNextKurs}
+                  onChange={(e) => handleSellKursChange(e.target.value)}
+                  placeholder="Contoh: 4865"
+                  required
+                  className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm font-mono tabular-nums focus:outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"
+                />
+              </label>
             </div>
 
             <label className="block space-y-1">
@@ -3049,7 +3707,7 @@ export function AdminDashboard({
                 type="text"
                 value={sarNote}
                 onChange={(e) => setSarNote(e.target.value)}
-                placeholder="Contoh: Stok baru tiba dari Makkah / update pagi"
+                placeholder="Contoh: Update saldo pagi & kurs harian"
                 maxLength={160}
                 className="w-full h-10 px-3 rounded-lg border border-slate-300 text-base sm:text-sm focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
               />
@@ -3074,6 +3732,15 @@ export function AdminDashboard({
             </div>
           </form>
         </Modal>
+      )}
+
+      {assignBanksOrder && (
+        <AssignPaymentBanksModal
+          admin={user}
+          order={assignBanksOrder}
+          banks={banks}
+          onClose={() => setAssignBanksOrder(null)}
+        />
       )}
 
       {chatOrder && (
